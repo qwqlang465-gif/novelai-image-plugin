@@ -1,5 +1,20 @@
 import { COMIC_LAYOUTS } from './comicLayout';
-import type { CharacterProfile, ComicPage, ComicPanel, SpeechBubble, StylePreset } from '../types/comic';
+import {
+  COLOR_MODE_PRESETS,
+  DEFAULT_DIRECTOR_CONFIG,
+  DIALOGUE_LANG_LABELS,
+  GUTTER_PRESETS,
+  PACING_PRESETS,
+  desaturatePromptIfMonochrome,
+} from './mangaPresets';
+import type {
+  CharacterProfile,
+  ComicPage,
+  ComicPanel,
+  MangaDirectorConfig,
+  SpeechBubble,
+  StylePreset,
+} from '../types/comic';
 
 /**
  * Starter Chinese-to-Danbooru dictionary for instant offline translation.
@@ -143,25 +158,61 @@ function formatBubbleSentence(
   return `only one speech bubble in this panel (${ordinal} text container), The speech bubble is in the ${vert} ${horiz} of the panel, and its tail points to ${target}.`;
 }
 
+function stripPatterns(input: string, patterns: RegExp[]): string {
+  let out = input;
+  for (const pat of patterns) {
+    out = out.replace(pat, '');
+  }
+  return out
+    .replace(/,\s*,+/g, ',')
+    .replace(/^,\s*|,\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+const ANTI_COMIC_NEGATIVE_PATTERNS = [
+  /\bcomic panels\b/gi,
+  /\bsplit screen\b/gi,
+  /\bmultiple views\b/gi,
+  /\bcollage\b/gi,
+  /\btext\b/gi,
+  /\bsubtitles\b/gi,
+  /\bcaptions\b/gi,
+];
+
 /**
  * Compiles an entire ComicPage into a single-line v5.1-r17 NAI V5 Full manga prompt
- * with staggered Visual DNA, same-side bubble pointing, and sanitized Text: protocol.
+ * with staggered Visual DNA, same-side bubble pointing, Manga Director presets,
+ * and sanitized Text: protocol.
  */
 export function compileV5ComicPagePrompt(
   page: ComicPage,
   style: StylePreset | undefined,
   characters: CharacterProfile[],
+  director: MangaDirectorConfig = DEFAULT_DIRECTOR_CONFIG,
 ): { prompt: string; negative: string; textSegments: string[] } {
   const layout = COMIC_LAYOUTS[page.layout];
+  const colorPreset = COLOR_MODE_PRESETS[director.colorMode];
+  const pacingPreset = PACING_PRESETS[director.pacing];
+  const gutterPreset = GUTTER_PRESETS[director.gutter];
+  const langPreset = DIALOGUE_LANG_LABELS[director.dialogueLanguage];
+
   const allBubbles = page.panels.flatMap((p) => p.bubbles);
   const isSilentPage = allBubbles.length === 0;
   const anchoredIds = new Set<string>();
   const textSegments: string[] = [];
 
+  const cleanedArtistTags = style?.artistTags
+    ? stripPatterns(style.artistTags, colorPreset.removeFromPositive)
+    : '';
+
   const headerParts = [
-    style?.artistTags,
-    `manga page, ${page.panels.length} panels, expressive asymmetric manga paneling, varied panel sizes, right-to-left comic reading order, top to bottom, clean panel borders, white gutters`,
-    isSilentPage ? 'silent comic, wordless comic, no text' : '',
+    cleanedArtistTags,
+    `manga page, ${page.panels.length} panels`,
+    pacingPreset.promptTags,
+    gutterPreset.promptTags,
+    colorPreset.promptTags,
+    isSilentPage ? 'silent comic, wordless comic, no text' : langPreset.hintTag,
     style?.qualityTags,
   ]
     .map((s) => s?.trim())
@@ -173,15 +224,19 @@ export function compileV5ComicPagePrompt(
     const slot = layout.slots[idx];
     const slotLabel = slot ? `panel ${idx + 1} (${slot.aspectLabel})` : `panel ${idx + 1}`;
     const isMultiChar = panel.characters.length > 1;
-    const sceneTags = translateZhSceneToTags(panel.sceneDescriptionZh);
+    const sceneTags = desaturatePromptIfMonochrome(
+      translateZhSceneToTags(panel.sceneDescriptionZh),
+      director.colorMode,
+    );
 
     const charDescriptions = panel.characters.map((placement, cIdx) => {
       const profile = characters.find((c) => c.id === placement.characterId);
       const pos = isMultiChar ? (placement.centerX < 0.5 ? 'on the left' : 'on the right') : '';
-      const visualRef = getCharacterVisualRef(profile, isMultiChar, anchoredIds);
-      const speakingBubble = panel.bubbles.find(
-        (b) => b.speaker && profile?.name && b.speaker === profile.name,
-      ) ?? (cIdx === 0 ? panel.bubbles[0] : undefined);
+      const rawVisualRef = getCharacterVisualRef(profile, isMultiChar, anchoredIds);
+      const visualRef = desaturatePromptIfMonochrome(rawVisualRef, director.colorMode);
+      const speakingBubble =
+        panel.bubbles.find((b) => b.speaker && profile?.name && b.speaker === profile.name) ??
+        (cIdx === 0 ? panel.bubbles[0] : undefined);
 
       const parts = [pos, visualRef, placement.actionTags].filter(Boolean);
 
@@ -202,7 +257,6 @@ export function compileV5ComicPagePrompt(
       return parts.join(', ');
     });
 
-    // Handle narration or unattached bubbles
     if (panel.bubbles.length > 0 && panel.characters.length === 0) {
       const b = panel.bubbles[0];
       charDescriptions.push(formatBubbleSentence(b, containerOrdinal++, '', false));
@@ -213,7 +267,7 @@ export function compileV5ComicPagePrompt(
       textSegments.push(sanitizeDialogueText(nb.text));
     }
 
-    const panelBody = [
+    return [
       slotLabel,
       panel.cameraTags,
       ...charDescriptions,
@@ -222,11 +276,8 @@ export function compileV5ComicPagePrompt(
     ]
       .filter(Boolean)
       .join(', ');
-
-    return panelBody;
   });
 
-  // Ensure no accidental single-line breaks or forbidden `no text` on voiced pages
   let assembled = [...headerParts, ...panelDescriptions].join('; ');
   if (!isSilentPage) {
     assembled = assembled
@@ -235,17 +286,23 @@ export function compileV5ComicPagePrompt(
       .replace(/,\s*,/g, ',');
   }
 
-  // Append literal \n\n Text: protocol at the very end when voiced
   if (!isSilentPage && textSegments.length > 0) {
     assembled = `${assembled} Text: ${textSegments.join('\\n\\n')}`;
   }
 
-  // Strip real newlines so the prompt stays strictly single-line
   assembled = assembled.replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+
+  let negative = style?.negativeTags ?? '';
+  if (colorPreset.removeFromNegative.length > 0) {
+    negative = stripPatterns(negative, colorPreset.removeFromNegative);
+  }
+  if (director.stripAntiComicNegativeInPageMode) {
+    negative = stripPatterns(negative, ANTI_COMIC_NEGATIVE_PATTERNS);
+  }
 
   return {
     prompt: assembled,
-    negative: style?.negativeTags ?? '',
+    negative,
     textSegments,
   };
 }

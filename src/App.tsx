@@ -1,13 +1,29 @@
 import { useMemo, useState } from 'react';
 import { DEFAULT_NAI_CONFIG, DEFAULT_PROJECT } from './data/defaultProject';
 import { COMIC_LAYOUTS } from './services/comicLayout';
+import {
+  COLOR_MODE_PRESETS,
+  DIALOGUE_LANG_LABELS,
+  GUTTER_PRESETS,
+  PACING_PRESETS,
+} from './services/mangaPresets';
 import { buildNaiPayload, generatePanelImage } from './services/naiClient';
 import {
   compilePanelPrompt,
   compileV5ComicPagePrompt,
   validateV5ComicPage,
 } from './services/promptCompiler';
-import type { ComicPanel, ComicProject, NaiApiConfig, NaiModelId, PageLayoutId } from './types/comic';
+import type {
+  ComicPanel,
+  ComicProject,
+  DialogueLanguage,
+  MangaColorMode,
+  MangaGutterStyle,
+  MangaPacingStyle,
+  NaiApiConfig,
+  NaiModelId,
+  PageLayoutId,
+} from './types/comic';
 
 type CompileMode = 'v5-page' | 'single-panel';
 
@@ -32,8 +48,8 @@ export function App() {
   );
 
   const compiledPage = useMemo(
-    () => compileV5ComicPagePrompt(page, activeStyle, project.characters),
-    [page, activeStyle, project.characters],
+    () => compileV5ComicPagePrompt(page, activeStyle, project.characters, project.director),
+    [page, activeStyle, project.characters, project.director],
   );
 
   const v5Issues = useMemo(
@@ -158,6 +174,95 @@ export function App() {
             ))}
           </select>
           <div style={{ fontSize: 11, color: '#8f9bb3' }}>{activeStyle?.artistTags}</div>
+        </div>
+
+        <div className="card">
+          <h3>漫画台预设控制台</h3>
+          <label>
+            色彩模式
+            <select
+              value={project.director.colorMode}
+              onChange={(e) =>
+                setProject((p) => ({
+                  ...p,
+                  director: { ...p.director, colorMode: e.target.value as MangaColorMode },
+                }))
+              }
+            >
+              {Object.entries(COLOR_MODE_PRESETS).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            分镜流派
+            <select
+              value={project.director.pacing}
+              onChange={(e) =>
+                setProject((p) => ({
+                  ...p,
+                  director: { ...p.director, pacing: e.target.value as MangaPacingStyle },
+                }))
+              }
+            >
+              {Object.entries(PACING_PRESETS).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            留白与出血
+            <select
+              value={project.director.gutter}
+              onChange={(e) =>
+                setProject((p) => ({
+                  ...p,
+                  director: { ...p.director, gutter: e.target.value as MangaGutterStyle },
+                }))
+              }
+            >
+              {Object.entries(GUTTER_PRESETS).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            对白语言
+            <select
+              value={project.director.dialogueLanguage}
+              onChange={(e) =>
+                setProject((p) => ({
+                  ...p,
+                  director: { ...p.director, dialogueLanguage: e.target.value as DialogueLanguage },
+                }))
+              }
+            >
+              {Object.entries(DIALOGUE_LANG_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <input
+              type="checkbox"
+              checked={project.director.stripAntiComicNegativeInPageMode}
+              onChange={(e) =>
+                setProject((p) => ({
+                  ...p,
+                  director: { ...p.director, stripAntiComicNegativeInPageMode: e.target.checked },
+                }))
+              }
+            />
+            整页模式自动剔除防分镜/防文字负面词
+          </label>
         </div>
 
         <div className="card">

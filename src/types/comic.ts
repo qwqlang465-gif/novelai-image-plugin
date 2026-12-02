@@ -64,6 +64,20 @@ export interface ComicPanel {
 
 export type PageLayoutId = '4-koma' | 'grid-2x2' | 'manga-3-row' | 'single-hero';
 
+export type MangaColorMode = 'full-color' | 'monochrome';
+export type MangaPacingStyle = 'universal' | '4-koma' | 'shounen' | 'seinen' | 'shoujo' | 'comedy';
+export type MangaGutterStyle = 'bleed' | 'boxed' | 'full-bleed' | 'thick-ink';
+export type DialogueLanguage = 'zh-CN' | 'ja-JP';
+
+export interface MangaDirectorConfig {
+  colorMode: MangaColorMode;
+  pacing: MangaPacingStyle;
+  gutter: MangaGutterStyle;
+  dialogueLanguage: DialogueLanguage;
+  /** Automatically remove anti-panel negative tags when generating multi-panel manga pages */
+  stripAntiComicNegativeInPageMode: boolean;
+}
+
 export interface ComicPage {
   id: string;
   title: string;
@@ -76,6 +90,7 @@ export interface ComicProject {
   title: string;
   model: NaiModelId;
   activeStyleId: string;
+  director: MangaDirectorConfig;
   styles: StylePreset[];
   characters: CharacterProfile[];
   pages: ComicPage[];

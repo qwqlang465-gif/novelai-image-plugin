@@ -1,3 +1,4 @@
+import { DEFAULT_DIRECTOR_CONFIG } from '../services/mangaPresets';
 import type { ComicProject, NaiApiConfig } from '../types/comic';
 
 export const DEFAULT_NAI_CONFIG: NaiApiConfig = {
@@ -20,6 +21,7 @@ export const DEFAULT_PROJECT: ComicProject = {
   title: '放学后的天台（示例漫画）',
   model: 'nai-diffusion-5-full',
   activeStyleId: 'pokemon-doujin',
+  director: DEFAULT_DIRECTOR_CONFIG,
   styles: [
     {
       id: 'pokemon-doujin',
