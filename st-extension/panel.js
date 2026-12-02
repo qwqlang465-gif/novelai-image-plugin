@@ -445,7 +445,7 @@ export function renderSettingsDrawer() {
     drawer.id = 'nai-comic-studio-drawer';
     drawer.className = 'inline-drawer';
     drawer.innerHTML = `
-        <div class="inline-drawer-toggle inline-drawer-header">
+        <div class="qwqlang-drawer-toggle inline-drawer-header">
             <b>qwqlang</b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
@@ -457,11 +457,13 @@ export function renderSettingsDrawer() {
 
     host.appendChild(drawer);
 
-    const header = drawer.querySelector('.inline-drawer-toggle');
+    const header = drawer.querySelector('.qwqlang-drawer-toggle');
     const content = drawer.querySelector('.inline-drawer-content');
     const icon = drawer.querySelector('.inline-drawer-icon');
     content.style.display = 'none';
-    header.addEventListener('click', () => {
+    header.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         const isHidden = content.style.display === 'none';
         content.style.display = isHidden ? 'block' : 'none';
         icon.classList.toggle('down', !isHidden);

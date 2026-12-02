@@ -180,3 +180,10 @@
   overflow-y: auto;
   padding: 12px 14px;
 }
+
+.qwqlang-drawer-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
