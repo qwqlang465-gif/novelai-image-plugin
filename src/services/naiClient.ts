@@ -131,31 +131,37 @@ export async function extractPngFromNaiZip(buffer: ArrayBuffer): Promise<string>
 }
 
 /**
- * Calls NovelAI's `/ai/generate-image` endpoint and returns a displayable data URL.
+ * Calls our standalone backend `/api/nai/generate`, which proxies to NovelAI,
+ * unpacks the ZIP response, saves the PNG locally, and returns its URL.
  */
 export async function generatePanelImage(
   payload: NaiGeneratePayload,
   config: NaiApiConfig,
 ): Promise<string> {
-  if (!config.token.trim()) {
-    throw new Error('请先配置 NovelAI API Token');
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (config.token.trim()) {
+    headers.Authorization = `Bearer ${config.token.trim()}`;
   }
 
-  const endpoint = `${config.baseUrl.replace(/\/$/, '')}/ai/generate-image`;
-  const response = await fetch(endpoint, {
+  const response = await fetch('/api/nai/generate', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${config.token.trim()}`,
-    },
-    body: JSON.stringify(payload),
+    headers,
+    body: JSON.stringify({
+      payload,
+      baseUrl: config.baseUrl.startsWith('http') ? config.baseUrl : undefined,
+    }),
   });
 
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => response.statusText);
-    throw new Error(`NAI 请求失败 (${response.status}): ${errorText}`);
+  const data = (await response.json().catch(() => ({}))) as {
+    imageUrl?: string;
+    error?: string;
+  };
+
+  if (!response.ok || !data.imageUrl) {
+    throw new Error(data.error || `NAI 请求失败 (${response.status})`);
   }
 
-  const buffer = await response.arrayBuffer();
-  return extractPngFromNaiZip(buffer);
+  return data.imageUrl;
 }

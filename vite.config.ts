@@ -1,16 +1,19 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// Local dev server + built-in NAI API proxy to avoid browser CORS issues
+// Local dev server proxying API and generated outputs to our standalone backend
 export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
     proxy: {
-      '/api/nai': {
-        target: 'https://image.novelai.net',
+      '/api': {
+        target: 'http://127.0.0.1:3210',
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/nai/, ''),
+      },
+      '/outputs': {
+        target: 'http://127.0.0.1:3210',
+        changeOrigin: true,
       },
     },
   },

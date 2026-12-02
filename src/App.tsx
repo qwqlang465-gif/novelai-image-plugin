@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { DEFAULT_NAI_CONFIG, DEFAULT_PROJECT } from './data/defaultProject';
 import { COMIC_LAYOUTS } from './services/comicLayout';
 import {
@@ -13,6 +13,12 @@ import {
   compileV5ComicPagePrompt,
   validateV5ComicPage,
 } from './services/promptCompiler';
+import {
+  matchWorldInfoEntries,
+  parseSillyTavernPresetJson,
+  parseWorldInfoJson,
+  type WorldInfoEntry,
+} from './services/worldInfoParser';
 import type {
   ComicPanel,
   ComicProject,
@@ -36,11 +42,84 @@ export function App() {
   const [pageImageUrl, setPageImageUrl] = useState<string>('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [genError, setGenError] = useState<string>('');
+  const [worldInfo, setWorldInfo] = useState<WorldInfoEntry[]>([]);
+  const [backendReady, setBackendReady] = useState<boolean | null>(null);
+  const [importNotice, setImportNotice] = useState<string>('');
+
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((d: { ok?: boolean }) => setBackendReady(Boolean(d.ok)))
+      .catch(() => setBackendReady(false));
+
+    fetch('/api/storage')
+      .then((r) => r.json())
+      .then((res: { exists?: boolean; data?: { project?: ComicProject; worldInfo?: WorldInfoEntry[] } }) => {
+        if (res.exists && res.data?.project) {
+          setProject(res.data.project);
+        }
+        if (res.exists && Array.isArray(res.data?.worldInfo)) {
+          setWorldInfo(res.data.worldInfo);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const page = project.pages[0];
   const activePanel = page.panels[activePanelIndex] ?? page.panels[0];
   const activeStyle = project.styles.find((s) => s.id === project.activeStyleId);
   const layoutTemplate = COMIC_LAYOUTS[page.layout];
+
+  const matchedWorldInfo = useMemo(() => {
+    const pageText = page.panels
+      .map((p) => `${p.sceneDescriptionZh} ${p.bubbles.map((b) => b.text).join(' ')}`)
+      .join(' ');
+    return matchWorldInfoEntries(pageText, worldInfo);
+  }, [page, worldInfo]);
+
+  const handleSaveWorkspace = async () => {
+    try {
+      await fetch('/api/storage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project, worldInfo }),
+      });
+      setImportNotice('已保存到本地后端 data/workspace.json');
+    } catch {
+      setImportNotice('保存失败，请确认本地后端已启动');
+    }
+  };
+
+  const handleImportWorldInfo = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const entries = parseWorldInfoJson(parsed);
+      setWorldInfo(entries);
+      setImportNotice(`已导入世界书「${file.name}」，共 ${entries.length} 条有效条目`);
+    } catch (err) {
+      setImportNotice(err instanceof Error ? err.message : '世界书解析失败');
+    }
+  };
+
+  const handleImportPreset = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const summary = parseSillyTavernPresetJson(parsed, file.name);
+      if (summary.extractedStyles.length > 0) {
+        setProject((prev) => ({
+          ...prev,
+          styles: [...prev.styles, ...summary.extractedStyles],
+        }));
+      }
+      setImportNotice(
+        `已解析预设「${summary.name}」(${summary.promptCount} 模块，提取 ${summary.extractedStyles.length} 套画风)`,
+      );
+    } catch (err) {
+      setImportNotice(err instanceof Error ? err.message : '预设解析失败');
+    }
+  };
 
   const compiledPanel = useMemo(
     () => compilePanelPrompt(activePanel, activeStyle, project.characters),
@@ -263,6 +342,43 @@ export function App() {
             />
             整页模式自动剔除防分镜/防文字负面词
           </label>
+        </div>
+
+        <div className="card">
+          <h3>世界书与酒馆预设适配</h3>
+          <div style={{ fontSize: 11, color: backendReady ? '#4ade80' : '#f87171' }}>
+            独立后端状态：{backendReady === null ? '检测中...' : backendReady ? '已连接 (127.0.0.1:3210)' : '未连接'}
+          </div>
+          <label>
+            导入世界书 JSON (World Info)
+            <input
+              type="file"
+              accept=".json"
+              onChange={(e) => handleImportWorldInfo(e.target.files?.[0])}
+            />
+          </label>
+          <label>
+            导入酒馆预设 JSON (如 v1.3.1.json)
+            <input
+              type="file"
+              accept=".json"
+              onChange={(e) => handleImportPreset(e.target.files?.[0])}
+            />
+          </label>
+          <button className="secondary" onClick={handleSaveWorkspace}>
+            保存当前工程与世界书到本地
+          </button>
+          {importNotice && <div style={{ fontSize: 11, color: '#93c5fd' }}>{importNotice}</div>}
+          {worldInfo.length > 0 && (
+            <div style={{ fontSize: 11, color: '#8f9bb3' }}>
+              已载入 {worldInfo.length} 条世界书 · 本页命中 {matchedWorldInfo.length} 条
+              {matchedWorldInfo.length > 0 && (
+                <div style={{ color: '#fcd34d', marginTop: 4 }}>
+                  命中：{matchedWorldInfo.map((m) => m.title).join('、')}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="card">
