@@ -6,6 +6,7 @@ export interface NaiGeneratePayload {
   model: NaiModelId;
   action: 'generate';
   parameters: {
+    params_version?: number;
     width: number;
     height: number;
     scale: number;
@@ -36,6 +37,7 @@ export interface NaiGeneratePayload {
           centers: Array<{ x: number; y: number }>;
         }>;
       };
+      legacy_uc?: boolean;
     };
   };
 }
@@ -70,6 +72,7 @@ export function buildNaiPayload(
     : [];
 
   const parameters: NaiGeneratePayload['parameters'] = {
+    params_version: 3,
     width: panel.width,
     height: panel.height,
     scale: config.scale,
@@ -100,6 +103,7 @@ export function buildNaiPayload(
           centers: [{ x: 0.5, y: 0.5 }],
         })),
       },
+      legacy_uc: false,
     };
   }
 

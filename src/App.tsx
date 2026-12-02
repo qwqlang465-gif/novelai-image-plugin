@@ -212,6 +212,7 @@ export function App() {
           project.model,
           apiConfig,
           { width: 832, height: 1216 },
+          project.director.colorMode,
         );
 
         const url = await generatePanelImage(payload, apiConfig);

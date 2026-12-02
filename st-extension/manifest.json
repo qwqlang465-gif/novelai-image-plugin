@@ -1,0 +1,12 @@
+{
+  "display_name": "NAI 漫画台私人插件 (NAI Comic Studio)",
+  "loading_order": 15,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "qwqlang465-gif",
+  "version": "0.1.0",
+  "auto_update": false,
+  "minimum_client_version": "1.12.0"
+}

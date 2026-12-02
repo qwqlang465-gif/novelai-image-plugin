@@ -1,5 +1,6 @@
+import { COLOR_MODE_PRESETS } from './mangaPresets';
 import type { NaiGeneratePayload } from './naiClient';
-import type { NaiApiConfig, NaiModelId, OutputMode, StylePreset } from '../types/comic';
+import type { MangaColorMode, NaiApiConfig, NaiModelId, OutputMode, StylePreset } from '../types/comic';
 
 export interface ParsedCharacterSlot {
   id: string;
@@ -152,12 +153,12 @@ export function parseMangaImageBlock(rawBlock: string): ParsedMangaPageImage {
 }
 
 /**
- * Splits full LLM output containing `<image>...</image>` blocks (and optional story prose).
- * In `pure-comic` mode, strips all story prose and keeps only `<image>` blocks.
+ * Splits full LLM output containing `<image>...</image>` or `[img: ...]` blocks (and optional story prose).
+ * In `pure-comic` mode, strips all story prose and keeps only comic blocks.
  */
 export function parseMangaStoryOutput(raw: string, mode: OutputMode): ParsedStorySegment[] {
   const segments: ParsedStorySegment[] = [];
-  const regex = /<image>([\s\S]*?)<\/image>/gi;
+  const regex = /<image>([\s\S]*?)<\/image>|\[img:\s*([\s\S]*?)\]/gi;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -169,13 +170,30 @@ export function parseMangaStoryOutput(raw: string, mode: OutputMode): ParsedStor
         segments.push({ id: `prose-${idx++}`, kind: 'prose', rawContent: prose });
       }
     }
-    const inner = match[1].trim();
-    if (inner) {
+
+    const xmlInner = match[1]?.trim();
+    const imgInner = match[2]?.trim();
+
+    if (xmlInner) {
       segments.push({
         id: `image-${idx++}`,
         kind: 'image',
-        rawContent: inner,
-        parsedImage: parseMangaImageBlock(inner),
+        rawContent: xmlInner,
+        parsedImage: parseMangaImageBlock(xmlInner),
+      });
+    } else if (imgInner) {
+      const singleLine = imgInner.replace(/[\r\n]+/g, ' ').trim();
+      segments.push({
+        id: `image-${idx++}`,
+        kind: 'image',
+        rawContent: singleLine,
+        parsedImage: {
+          positionManual: false,
+          pageHeader: singleLine,
+          pageNonCharacter: '',
+          panels: [],
+          characters: [],
+        },
       });
     }
     lastIndex = regex.lastIndex;
@@ -192,7 +210,7 @@ export function parseMangaStoryOutput(raw: string, mode: OutputMode): ParsedStor
 }
 
 /**
- * Compiles a parsed `<image>` block + user's fixed style preset into a native NAI V5 Full payload.
+ * Compiles a parsed `<image>` or `[img:]` block + user's fixed style preset into a native NAI V5 Full payload.
  */
 export function buildNaiPayloadFromMangaImage(
   parsed: ParsedMangaPageImage,
@@ -201,9 +219,18 @@ export function buildNaiPayloadFromMangaImage(
   model: NaiModelId,
   config: NaiApiConfig,
   dimensions: { width: number; height: number } = { width: 832, height: 1216 },
+  colorMode: MangaColorMode = 'full-color',
 ): NaiGeneratePayload {
+  let artistTags = style?.artistTags ?? '';
+  if (colorMode === 'monochrome') {
+    for (const pat of COLOR_MODE_PRESETS.monochrome.removeFromPositive) {
+      artistTags = artistTags.replace(pat, '');
+    }
+    artistTags = artistTags.replace(/,\s*,+/g, ',').replace(/^,\s*|,\s*$/g, '').trim();
+  }
+
   const baseSections = [
-    style?.artistTags,
+    artistTags,
     parsed.pageHeader,
     parsed.pageNonCharacter,
     ...parsed.panels.flatMap((p) => [p.description, p.nonCharacter]),
@@ -232,6 +259,7 @@ export function buildNaiPayloadFromMangaImage(
     model,
     action: 'generate',
     parameters: {
+      params_version: 3,
       width: dimensions.width,
       height: dimensions.height,
       scale: config.scale,
@@ -256,6 +284,7 @@ export function buildNaiPayloadFromMangaImage(
           base_caption: negativeOverride,
           char_captions: charNegCaptions,
         },
+        legacy_uc: false,
       },
     },
   };
