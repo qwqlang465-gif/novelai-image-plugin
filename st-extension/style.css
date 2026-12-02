@@ -28,10 +28,39 @@
   padding: 8px 4px;
 }
 
+.nai-comic-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.nai-tab-btn.active {
+  background: var(--SmartThemeQuoteColor, #3b66f5);
+  color: #fff;
+}
+
+.nai-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nai-comic-grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.nai-comic-grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
 .nai-comic-btn-row {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+  align-items: center;
 }
 
 .nai-comic-status {
@@ -60,3 +89,31 @@
   color: #cbd5e1;
 }
 
+.nai-entries-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nai-entry-card {
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.nai-entry-card summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.nai-entry-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
