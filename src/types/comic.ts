@@ -68,8 +68,10 @@ export type MangaColorMode = 'full-color' | 'monochrome';
 export type MangaPacingStyle = 'universal' | '4-koma' | 'shounen' | 'seinen' | 'shoujo' | 'comedy';
 export type MangaGutterStyle = 'bleed' | 'boxed' | 'full-bleed' | 'thick-ink';
 export type DialogueLanguage = 'zh-CN' | 'ja-JP';
+export type OutputMode = 'story-sync' | 'pure-comic';
 
 export interface MangaDirectorConfig {
+  outputMode: OutputMode;
   colorMode: MangaColorMode;
   pacing: MangaPacingStyle;
   gutter: MangaGutterStyle;

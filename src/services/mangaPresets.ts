@@ -7,6 +7,7 @@ import type {
 } from '../types/comic';
 
 export const DEFAULT_DIRECTOR_CONFIG: MangaDirectorConfig = {
+  outputMode: 'story-sync',
   colorMode: 'full-color',
   pacing: 'universal',
   gutter: 'bleed',

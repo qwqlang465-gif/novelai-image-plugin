@@ -19,6 +19,11 @@ import {
   parseWorldInfoJson,
   type WorldInfoEntry,
 } from './services/worldInfoParser';
+import {
+  buildV5SystemPromptPackage,
+  parseStoryWithImgTags,
+  type ParsedComicBlock,
+} from './services/v5SystemPrompts';
 import type {
   ComicPanel,
   ComicProject,
@@ -28,6 +33,7 @@ import type {
   MangaPacingStyle,
   NaiApiConfig,
   NaiModelId,
+  OutputMode,
   PageLayoutId,
 } from './types/comic';
 
@@ -45,6 +51,9 @@ export function App() {
   const [worldInfo, setWorldInfo] = useState<WorldInfoEntry[]>([]);
   const [backendReady, setBackendReady] = useState<boolean | null>(null);
   const [importNotice, setImportNotice] = useState<string>('');
+  const [rawBatchText, setRawBatchText] = useState<string>('');
+  const [batchBlocks, setBatchBlocks] = useState<ParsedComicBlock[]>([]);
+  const [showPromptPkg, setShowPromptPkg] = useState(false);
 
   useEffect(() => {
     fetch('/api/health')
@@ -135,6 +144,52 @@ export function App() {
     () => validateV5ComicPage(page, compiledPage.prompt, compiledPage.textSegments),
     [page, compiledPage],
   );
+
+  const v5PromptPackage = useMemo(
+    () => buildV5SystemPromptPackage(project.director, activeStyle, project.characters, matchedWorldInfo),
+    [project.director, activeStyle, project.characters, matchedWorldInfo],
+  );
+
+  const handleBatchGenerate = async () => {
+    const blocks = parseStoryWithImgTags(rawBatchText, project.director.outputMode);
+    if (blocks.length === 0) {
+      setGenError('未检测到 [img: ...] 标签内容');
+      return;
+    }
+    setBatchBlocks(blocks);
+    setGenError('');
+    setIsGenerating(true);
+
+    try {
+      const updated = [...blocks];
+      for (let i = 0; i < updated.length; i++) {
+        if (updated[i].kind !== 'img') continue;
+        const fullPrompt = [activeStyle?.artistTags, updated[i].content, activeStyle?.qualityTags]
+          .filter(Boolean)
+          .join(', ');
+        const payload = buildNaiPayload(
+          {
+            ...activePanel,
+            width: 832,
+            height: 1216,
+            compiledPrompt: fullPrompt,
+            compiledNegative: compiledPage.negative,
+          },
+          project.characters,
+          project.model,
+          apiConfig,
+          { useCharCoords: false },
+        );
+        const url = await generatePanelImage(payload, apiConfig);
+        updated[i] = { ...updated[i], imageUrl: url };
+        setBatchBlocks([...updated]);
+      }
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : '批量生图失败');
+    } finally {
+      setIsGenerating(false);
+    }
+  };
 
   const activeCompiled = compileMode === 'v5-page' ? compiledPage : compiledPanel;
 
@@ -257,6 +312,21 @@ export function App() {
 
         <div className="card">
           <h3>漫画台预设控制台</h3>
+          <label>
+            输出模式
+            <select
+              value={project.director.outputMode}
+              onChange={(e) =>
+                setProject((p) => ({
+                  ...p,
+                  director: { ...p.director, outputMode: e.target.value as OutputMode },
+                }))
+              }
+            >
+              <option value="story-sync">正文同步输出模式（正文 + 穿插漫画）</option>
+              <option value="pure-comic">纯漫画模式（去掉全部正文）</option>
+            </select>
+          </label>
           <label>
             色彩模式
             <select
@@ -497,6 +567,32 @@ export function App() {
           {genError && <div style={{ color: '#f87171', fontSize: 12 }}>{genError}</div>}
           {payloadPreview && <pre className="payload-preview">{payloadPreview}</pre>}
         </div>
+
+        <div className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h3>
+              {project.director.outputMode === 'story-sync'
+                ? '正文同步漫画解析与批量出图'
+                : '纯漫画模式（自动去正文）批量出图'}
+            </h3>
+            <button className="secondary" onClick={() => setShowPromptPkg((v) => !v)}>
+              {showPromptPkg ? '收起 v5.1 指令包' : '查看当前模式 v5.1 指令包'}
+            </button>
+          </div>
+          {showPromptPkg && <pre className="payload-preview">{v5PromptPackage}</pre>}
+          <label>
+            粘贴包含 [img: ...] 的剧情文本或纯提示词序列
+            <textarea
+              rows={4}
+              placeholder="示例：第一段正文...\n[img: manga page, 4 panels, ... Text: 台词1\\n\\n台词2]"
+              value={rawBatchText}
+              onChange={(e) => setRawBatchText(e.target.value)}
+            />
+          </label>
+          <button onClick={handleBatchGenerate} disabled={isGenerating}>
+            {isGenerating ? '批量生成漫画中...' : '解析 [img:] 并按当前模式批量出图'}
+          </button>
+        </div>
       </main>
 
       {/* Right Column: Manga Page Layout / Generated Output Preview */}
@@ -525,7 +621,32 @@ export function App() {
           </label>
         </div>
 
-        {compileMode === 'v5-page' && pageImageUrl ? (
+        {batchBlocks.length > 0 ? (
+          <div className="card">
+            <h3>
+              {project.director.outputMode === 'story-sync'
+                ? '正文 + 漫画同步阅读流'
+                : '纯漫画连看流（已去除正文）'}
+            </h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {batchBlocks.map((blk) =>
+                blk.kind === 'prose' ? (
+                  <p key={blk.id} style={{ margin: 0, fontSize: 13, lineHeight: 1.65, color: '#d7deeb' }}>
+                    {blk.content}
+                  </p>
+                ) : (
+                  <div key={blk.id} style={{ border: '1px solid #2a303d', borderRadius: 6, padding: 8 }}>
+                    {blk.imageUrl ? (
+                      <img src={blk.imageUrl} alt="Comic Page" style={{ width: '100%', borderRadius: 4 }} />
+                    ) : (
+                      <div style={{ fontSize: 11, color: '#8f9bb3' }}>等待出图：{blk.content.slice(0, 100)}...</div>
+                    )}
+                  </div>
+                ),
+              )}
+            </div>
+          </div>
+        ) : compileMode === 'v5-page' && pageImageUrl ? (
           <div className="card">
             <h3>V5 整页漫画生成结果</h3>
             <img src={pageImageUrl} alt="Generated Manga Page" style={{ width: '100%', borderRadius: 6 }} />
