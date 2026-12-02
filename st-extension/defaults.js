@@ -6,27 +6,6 @@ const DOUJIN_POS =
 const DOUJIN_NEG =
     'lowres, worst quality, bad quality, blurry, jpeg artifacts, scan artifacts, film grain, chromatic aberration, dithering, halftone, screentone, text, logo, watermark, signature, artist name, subtitles, captions, comic panels, split screen, multiple views, collage, duplicate, chibi, bad anatomy, bad proportions, malformed hands, extra fingers, missing fingers, extra limbs, missing limbs, distorted face, asymmetrical eyes, cross-eyed, messy details, unfinished, greyscale, 2.0::shiny skin::, 2.0::oiled::, 2.0::official style::, official art, photorealistic, 3d render, oil painting, nudity, sexual activity';
 
-export const DEFAULT_STYLE_PRESETS = {
-    'pokemon-doujin': {
-        id: 'pokemon-doujin',
-        name: '宝可梦适配画风',
-        positive: `${DOUJIN_POS}, pokemon (series), pokemon (creature), doujinshi, fanart`,
-        negative: DOUJIN_NEG,
-    },
-    'general-doujin': {
-        id: 'general-doujin',
-        name: '通用同人画风',
-        positive: DOUJIN_POS,
-        negative: DOUJIN_NEG,
-    },
-    none: {
-        id: 'none',
-        name: '不额外注入（仅用提示词原文）',
-        positive: '',
-        negative: '',
-    },
-};
-
 export const DEFAULT_NAI_PARAMS = {
     model: 'nai-diffusion-5-full',
     sampler: 'k_dpmpp_2m_sde',
@@ -36,7 +15,36 @@ export const DEFAULT_NAI_PARAMS = {
     height: 1216,
     steps: 28,
     scale: 8,
+    cfgRescale: 0,
+    varietyBoost: false,
+    decrisper: false,
+    ucPreset: 0,
+    qualityToggle: true,
     seed: -1,
+};
+
+export const DEFAULT_STYLE_PRESETS = {
+    'pokemon-doujin': {
+        id: 'pokemon-doujin',
+        name: '宝可梦适配画风',
+        positive: `${DOUJIN_POS}, pokemon (series), pokemon (creature), doujinshi, fanart`,
+        negative: DOUJIN_NEG,
+        naiParams: { ...DEFAULT_NAI_PARAMS },
+    },
+    'general-doujin': {
+        id: 'general-doujin',
+        name: '通用同人画风',
+        positive: DOUJIN_POS,
+        negative: DOUJIN_NEG,
+        naiParams: { ...DEFAULT_NAI_PARAMS },
+    },
+    none: {
+        id: 'none',
+        name: '不额外注入（仅用提示词原文）',
+        positive: '',
+        negative: '',
+        naiParams: { ...DEFAULT_NAI_PARAMS },
+    },
 };
 
 /**
