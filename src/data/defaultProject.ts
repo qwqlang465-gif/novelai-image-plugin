@@ -4,16 +4,37 @@ export const DEFAULT_NAI_CONFIG: NaiApiConfig = {
   token: import.meta.env.VITE_NAI_TOKEN ?? '',
   baseUrl: '/api/nai',
   steps: 28,
-  scale: 5,
-  sampler: 'k_euler_ancestral',
+  scale: 8,
+  sampler: 'k_dpmpp_2m_sde',
+  noiseSchedule: 'karras',
 };
+
+const DOUJIN_ARTIST_AND_QUALITY =
+  '0.1::misaka 12003-gou::, 0.3::houtengeki::, 0.4::toma::, 0.3::ebora::, 0.4::himemura saki::, typehatena, 0.5::artist:pumpkinspicelatte::, 0.8::wagashi (dagashiya)::, 0.8::utsusumi kio::, 0.6::modare::, mameojitan, 0.8::artist:shinjiro::, artist:imamura ryou, 0.5::artist:lunch (shin new)::, 0.5::healthyman::, 0.3::nyantcha::, 0.4::ie (raarami)::, 0.5::artist:hiro (dismaless)::, 0.4::nonco::, 0.3::freng::, 0.4::ohisashiburi::, 0.4::ixy::, year 2025, year 2026, very aesthetic, amazing quality, oekaki, crisp fine ink linework, hand-drawn manga illustration, flat color shapes with soft cel shading, delicate warm skin tones, lively character expression, full color';
+
+const DOUJIN_NEGATIVE =
+  'lowres, worst quality, bad quality, blurry, jpeg artifacts, scan artifacts, film grain, chromatic aberration, dithering, halftone, screentone, text, logo, watermark, signature, artist name, subtitles, captions, comic panels, split screen, multiple views, collage, duplicate, chibi, bad anatomy, bad proportions, malformed hands, extra fingers, missing fingers, extra limbs, missing limbs, distorted face, asymmetrical eyes, cross-eyed, messy details, unfinished, greyscale, 2.0::shiny skin::, 2.0::oiled::, 2.0::official style::, official art, photorealistic, 3d render, oil painting, nudity, sexual activity';
 
 export const DEFAULT_PROJECT: ComicProject = {
   id: 'demo-comic-1',
   title: '放学后的天台（示例漫画）',
   model: 'nai-diffusion-5-full',
-  activeStyleId: 'manga-color',
+  activeStyleId: 'pokemon-doujin',
   styles: [
+    {
+      id: 'pokemon-doujin',
+      name: '宝可梦适配画风',
+      artistTags: `${DOUJIN_ARTIST_AND_QUALITY}, pokemon (series), pokemon (creature), doujinshi, fanart`,
+      qualityTags: '',
+      negativeTags: DOUJIN_NEGATIVE,
+    },
+    {
+      id: 'general-doujin',
+      name: '通用同人画风',
+      artistTags: DOUJIN_ARTIST_AND_QUALITY,
+      qualityTags: '',
+      negativeTags: DOUJIN_NEGATIVE,
+    },
     {
       id: 'manga-color',
       name: '日系彩漫预设',

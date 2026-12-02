@@ -88,4 +88,5 @@ export interface NaiApiConfig {
   steps: number;
   scale: number;
   sampler: string;
+  noiseSchedule: string;
 }

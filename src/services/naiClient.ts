@@ -10,6 +10,7 @@ export interface NaiGeneratePayload {
     height: number;
     scale: number;
     sampler: string;
+    noise_schedule?: string;
     steps: number;
     seed: number;
     n_samples: number;
@@ -73,6 +74,7 @@ export function buildNaiPayload(
     height: panel.height,
     scale: config.scale,
     sampler: config.sampler,
+    noise_schedule: config.noiseSchedule,
     steps: config.steps,
     seed,
     n_samples: 1,
