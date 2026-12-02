@@ -81,14 +81,28 @@ export function clearExtensionPrompts(ctx, cfg) {
 }
 
 function foldRawTagsInElement(msgEl, blocks) {
-    let html = msgEl.innerHTML;
-    blocks.forEach((b, idx) => {
-        const escaped = b.fullMatch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const safeText = b.inner.replace(/</g, '&lt;');
-        const summary = `<details class="nai-comic-prompt-fold"><summary>展开第 ${idx + 1} 页生图提示词</summary><pre>${safeText}</pre></details>`;
-        html = html.replace(new RegExp(escaped, 'i'), summary);
+    // 1. Fold actual <image> DOM elements if browser/marked parsed them as tags
+    const imageNodes = Array.from(msgEl.querySelectorAll('image'));
+    imageNodes.forEach((node, idx) => {
+        const details = document.createElement('details');
+        details.className = 'nai-comic-prompt-fold';
+        const safeText = (node.textContent || '').replace(/</g, '&lt;');
+        details.innerHTML = `<summary>展开第 ${idx + 1} 页生图提示词</summary><pre>${safeText}</pre>`;
+        node.replaceWith(details);
     });
-    msgEl.innerHTML = html;
+
+    // 2. Fold escaped &lt;image&gt;...&lt;/image&gt; or [img: ...] in HTML
+    let html = msgEl.innerHTML;
+    let foldIdx = imageNodes.length;
+    html = html.replace(/&lt;image&gt;([\s\S]*?)&lt;\/image&gt;|\[img:\s*([\s\S]*?)\]/gi, (_m, xmlBody, imgBody) => {
+        foldIdx += 1;
+        const raw = (xmlBody || imgBody || '').replace(/<br\s*\/?>/gi, '\n').trim();
+        const safeText = raw.replace(/</g, '&lt;');
+        return `<details class="nai-comic-prompt-fold"><summary>展开第 ${foldIdx} 页生图提示词</summary><pre>${safeText}</pre></details>`;
+    });
+    if (foldIdx > imageNodes.length) {
+        msgEl.innerHTML = html;
+    }
 }
 
 export async function renderMessageComic(messageId, force = false) {

@@ -64,6 +64,16 @@ async function boot() {
                 void panelModule.renderMessageComic(messageId, false);
             };
             ctx.eventSource.on(evt, renderListener);
+
+            const chatEvt = ctx.eventTypes.CHAT_CHANGED || 'chat_id_changed';
+            ctx.eventSource.on(chatEvt, () => {
+                setTimeout(() => {
+                    document.querySelectorAll('.mes[mesid]').forEach((el) => {
+                        const id = el.getAttribute('mesid');
+                        if (id !== null) panelModule.attachFloorButton(id);
+                    });
+                }, 300);
+            });
         }
     } catch (err) {
         globalThis[LOAD_FLAG] = false;
@@ -96,7 +106,9 @@ globalThis.__naiComicOnDisable = shutdown;
 globalThis.__naiComicOnDelete = shutdown;
 
 const stCtx = getStContext();
-if (stCtx?.eventSource && stCtx?.eventTypes?.APP_READY) {
+if (document.getElementById('extensions_settings2') || document.getElementById('extensions_settings')) {
+    void boot();
+} else if (stCtx?.eventSource && stCtx?.eventTypes?.APP_READY) {
     stCtx.eventSource.on(stCtx.eventTypes.APP_READY, () => void boot());
 } else if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => setTimeout(() => void boot(), 500));
