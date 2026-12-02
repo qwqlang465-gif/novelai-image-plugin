@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+token.dpapi
+node_modules/
+.venv/
+__pycache__/
+dist/
+build/
+outputs/
+*.log
