@@ -20,10 +20,11 @@ import {
   type WorldInfoEntry,
 } from './services/worldInfoParser';
 import {
-  buildV5SystemPromptPackage,
-  parseStoryWithImgTags,
-  type ParsedComicBlock,
-} from './services/v5SystemPrompts';
+  buildNaiPayloadFromMangaImage,
+  parseMangaStoryOutput,
+  type ParsedStorySegment,
+} from './services/mangaImageParser';
+import { buildV5SystemPromptPackage } from './services/v5SystemPrompts';
 import type {
   ComicPanel,
   ComicProject,
@@ -52,7 +53,7 @@ export function App() {
   const [backendReady, setBackendReady] = useState<boolean | null>(null);
   const [importNotice, setImportNotice] = useState<string>('');
   const [rawBatchText, setRawBatchText] = useState<string>('');
-  const [batchBlocks, setBatchBlocks] = useState<ParsedComicBlock[]>([]);
+  const [batchBlocks, setBatchBlocks] = useState<ParsedStorySegment[]>([]);
   const [showPromptPkg, setShowPromptPkg] = useState(false);
   const [llmConfig, setLlmConfig] = useState({
     baseUrl: 'https://api.deepseek.com/v1',
@@ -189,63 +190,32 @@ export function App() {
   };
 
   const handleBatchGenerate = async () => {
-    const blocks = parseStoryWithImgTags(rawBatchText, project.director.outputMode);
-    if (blocks.length === 0) {
-      setGenError('未检测到 [nai-page: ...] 或 [img: ...] 内容');
+    const segments = parseMangaStoryOutput(rawBatchText, project.director.outputMode);
+    if (segments.length === 0) {
+      setGenError('未检测到 <image>...</image> 漫画块');
       return;
     }
-    setBatchBlocks(blocks);
+    setBatchBlocks(segments);
     setGenError('');
     setIsGenerating(true);
 
     try {
-      const updated = [...blocks];
+      const updated = [...segments];
       for (let i = 0; i < updated.length; i++) {
-        const blk = updated[i];
-        if (blk.kind === 'prose') continue;
+        const seg = updated[i];
+        if (seg.kind !== 'image' || !seg.parsedImage) continue;
 
-        const fullPrompt = [activeStyle?.artistTags, blk.content, activeStyle?.qualityTags]
-          .filter(Boolean)
-          .join(', ');
-
-        const payload = buildNaiPayload(
-          {
-            ...activePanel,
-            width: 832,
-            height: 1216,
-            compiledPrompt: fullPrompt,
-            compiledNegative: compiledPage.negative,
-          },
-          project.characters,
+        const payload = buildNaiPayloadFromMangaImage(
+          seg.parsedImage,
+          activeStyle,
+          compiledPage.negative,
           project.model,
           apiConfig,
-          { useCharCoords: false },
+          { width: 832, height: 1216 },
         );
 
-        // If AI provided native character slots via [nai-page:], wire them into char_captions
-        if (blk.kind === 'nai-page' && blk.slots && blk.slots.length > 0 && payload.parameters.v4_prompt) {
-          const charCaptions = blk.slots.map((slot) => {
-            const matchedChar = project.characters.find(
-              (c) => slot.name && (c.name === slot.name || c.shortVisualAlias === slot.name),
-            );
-            const caption = [matchedChar?.baseTags, slot.caption].filter(Boolean).join(', ');
-            return {
-              char_caption: caption,
-              centers: [{ x: slot.x, y: slot.y }],
-            };
-          });
-          payload.parameters.v4_prompt.caption.char_captions = charCaptions;
-          payload.parameters.v4_prompt.use_coords = true;
-          if (payload.parameters.v4_negative_prompt) {
-            payload.parameters.v4_negative_prompt.caption.char_captions = charCaptions.map((c) => ({
-              char_caption: '',
-              centers: c.centers,
-            }));
-          }
-        }
-
         const url = await generatePanelImage(payload, apiConfig);
-        updated[i] = { ...blk, imageUrl: url };
+        updated[i] = { ...seg, imageUrl: url };
         setBatchBlocks([...updated]);
       }
     } catch (err) {
@@ -663,28 +633,28 @@ export function App() {
             />
           </div>
           <label>
-            输入本轮剧情 / 故事内容（由 AI 自动生成 [nai-page:] 人物插槽与分镜）
+            输入本轮剧情 / 故事内容（由 AI 自动生成 &lt;image&gt; 分镜与 @character 插槽）
             <textarea
               rows={3}
-              placeholder="输入剧情描述，点击下方按钮让 AI 自动按照当前漫画台设定和输出模式生成 6+ 页漫画..."
+              placeholder="输入剧情描述，点击下方按钮让 AI 自动按照你的漫画预设与输出模式生成 6+ 页 <image>...</image>..."
               value={llmConfig.storyInput}
               onChange={(e) => setLlmConfig((c) => ({ ...c, storyInput: e.target.value }))}
             />
           </label>
           <button className="secondary" onClick={handleAiDraft} disabled={isAiDrafting}>
-            {isAiDrafting ? 'AI 正在导演分镜中...' : '1. 让 AI 自动生成漫画分镜指令'}
+            {isAiDrafting ? 'AI 正在导演分镜中...' : '1. 让 AI 自动生成 <image> 漫画分镜'}
           </button>
           <label>
-            AI 输出结果（含 [nai-page:] 人物插槽或 [img:]，也可直接粘贴酒馆生成结果）
+            AI 输出结果（含 &lt;image&gt;@page / @panel / @character&lt;/image&gt;，也可直接粘贴）
             <textarea
               rows={4}
-              placeholder="示例：[nai-page: {&quot;base&quot;: &quot;...&quot;, &quot;slots&quot;: [{&quot;name&quot;: &quot;仙子伊布&quot;, &quot;x&quot;: 0.5, &quot;y&quot;: 0.5, &quot;caption&quot;: &quot;...&quot;}], &quot;text&quot;: &quot;...&quot;}]"
+              placeholder={'示例：\n<image>\n@page\n...\n@panel P1\n...\n@character C1\n...\n</image>'}
               value={rawBatchText}
               onChange={(e) => setRawBatchText(e.target.value)}
             />
           </label>
           <button onClick={handleBatchGenerate} disabled={isGenerating}>
-            {isGenerating ? '批量生成漫画中...' : '2. 解析人物插槽并按当前模式批量出图'}
+            {isGenerating ? '批量生成漫画中...' : '2. 解析 <image> 插槽并批量出图'}
           </button>
         </div>
       </main>
@@ -726,14 +696,16 @@ export function App() {
               {batchBlocks.map((blk) =>
                 blk.kind === 'prose' ? (
                   <p key={blk.id} style={{ margin: 0, fontSize: 13, lineHeight: 1.65, color: '#d7deeb' }}>
-                    {blk.content}
+                    {blk.rawContent}
                   </p>
                 ) : (
                   <div key={blk.id} style={{ border: '1px solid #2a303d', borderRadius: 6, padding: 8 }}>
                     {blk.imageUrl ? (
                       <img src={blk.imageUrl} alt="Comic Page" style={{ width: '100%', borderRadius: 4 }} />
                     ) : (
-                      <div style={{ fontSize: 11, color: '#8f9bb3' }}>等待出图：{blk.content.slice(0, 100)}...</div>
+                      <div style={{ fontSize: 11, color: '#8f9bb3' }}>
+                        等待出图（{blk.parsedImage?.characters.length ?? 0} 个人物插槽）：{blk.rawContent.slice(0, 90)}...
+                      </div>
                     )}
                   </div>
                 ),

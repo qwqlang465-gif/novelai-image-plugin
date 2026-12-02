@@ -7,99 +7,13 @@ import {
 import type {
   CharacterProfile,
   MangaDirectorConfig,
-  OutputMode,
   StylePreset,
 } from '../types/comic';
 import type { WorldInfoEntry } from './worldInfoParser';
 
-export interface NaiSlotInput {
-  name?: string;
-  x: number;
-  y: number;
-  caption: string;
-}
-
-export interface ParsedComicBlock {
-  id: string;
-  kind: 'prose' | 'img' | 'nai-page';
-  content: string;
-  slots?: NaiSlotInput[];
-  text?: string;
-  imageUrl?: string;
-}
-
 /**
- * Parses AI output containing either:
- * - `[nai-page: { "base": "...", "slots": [...], "text": "..." }]` (NAI native character slots)
- * - `[img: ...]` (classic single-line v5.1-r17 format)
- *
- * In `pure-comic` mode, strips all story prose paragraphs.
- */
-export function parseStoryWithImgTags(raw: string, mode: OutputMode): ParsedComicBlock[] {
-  const blocks: ParsedComicBlock[] = [];
-  const regex = /\[(nai-page|img):\s*([\s\S]*?)\]/gi;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let idx = 0;
-
-  while ((match = regex.exec(raw)) !== null) {
-    if (mode === 'story-sync') {
-      const prose = raw.slice(lastIndex, match.index).trim();
-      if (prose) {
-        blocks.push({ id: `prose-${idx++}`, kind: 'prose', content: prose });
-      }
-    }
-
-    const tagType = match[1].toLowerCase();
-    const body = match[2].trim();
-
-    if (tagType === 'nai-page') {
-      try {
-        const parsed = JSON.parse(body) as {
-          base?: string;
-          slots?: NaiSlotInput[];
-          text?: string;
-        };
-        const base = (parsed.base ?? '').replace(/[\r\n]+/g, ' ').trim();
-        const text = (parsed.text ?? '').trim();
-        const finalBase = text ? `${base} Text: ${text}` : base;
-        blocks.push({
-          id: `nai-page-${idx++}`,
-          kind: 'nai-page',
-          content: finalBase,
-          slots: Array.isArray(parsed.slots) ? parsed.slots : [],
-          text,
-        });
-      } catch {
-        blocks.push({
-          id: `img-${idx++}`,
-          kind: 'img',
-          content: body.replace(/[\r\n]+/g, ' ').trim(),
-        });
-      }
-    } else if (body) {
-      blocks.push({
-        id: `img-${idx++}`,
-        kind: 'img',
-        content: body.replace(/[\r\n]+/g, ' ').trim(),
-      });
-    }
-
-    lastIndex = regex.lastIndex;
-  }
-
-  if (mode === 'story-sync') {
-    const tail = raw.slice(lastIndex).trim();
-    if (tail) {
-      blocks.push({ id: `prose-${idx++}`, kind: 'prose', content: tail });
-    }
-  }
-
-  return blocks;
-}
-
-/**
- * Generates the v5.1-r17 + NAI Native Character Slot instruction package for the AI Director.
+ * Generates the Manga Deck (`<image> @page / @panel / @character / @negative </image>`)
+ * instruction package for the AI Director, supporting both `story-sync` and `pure-comic` modes.
  */
 export function buildV5SystemPromptPackage(
   director: MangaDirectorConfig,
@@ -114,8 +28,8 @@ export function buildV5SystemPromptPackage(
 
   const outputProtocol =
     director.outputMode === 'story-sync'
-      ? `【输出模式：正文同步输出】\n每轮合法完整结构为“剧情正文 + 至少6条嵌入式漫画页指令”（对话密集时向上弹性增页）；第1条必须在开篇前1至2个正文段落后立即输出，随后每推进1个节拍均匀穿插。`
-      : `【输出模式：纯漫画模式（去掉全部正文）】\n严禁输出任何剧情正文、旁白散文、寒暄或制作报告！本轮唯一合法输出为连续的至少6条漫画页指令（对话密集时向上弹性增页），所有剧情推进与对白全部落盘到漫画格与 Text 中。`;
+      ? `【输出模式：正文同步输出】\n每轮合法完整结构为“剧情正文 + 至少6页嵌入式 <image>...</image> 漫画页”（对话密集时向上弹性增页）；第1页 <image> 在开篇前1至2个正文段落后立即输出，随后每推进1个节拍均匀穿插。`
+      : `【输出模式：纯漫画模式（去掉全部正文）】\n严禁输出任何剧情正文、旁白散文、寒暄或制作报告！本轮唯一合法输出为连续的至少6页 <image>...</image> 漫画页（对话密集时向上弹性增页），所有剧情推进与对白全部落盘到漫画格与 Text: 中。`;
 
   const dnaBlock = characters
     .map(
@@ -131,11 +45,43 @@ export function buildV5SystemPromptPackage(
 
   return [
     outputProtocol,
-    `\n【推荐输出格式：NAI 官方原生人物插槽协议】\n每页使用单行闭合的 [nai-page: {"base": "全局场景、构图、画格版面与气泡指向", "slots": [{"name": "角色名", "x": 0.3, "y": 0.5, "caption": "该角色外貌DNA+本页动作表情"}], "text": "第一句\\n\\n第二句"}]（若无对白则 text 留空并在 base 写 silent comic, wordless comic, no text）。插件会自动注入后台固定画风（${style?.name ?? '当前画风'}）并映射每个人物插槽到 NAI V5 char_captions！`,
+    `\n【漫画台 <image> 分段语法协议 (NovelAI V5 Full 原生人物插槽)】
+每页使用 <image>...</image>，内部只写下列分段文本，不写 JSON，标记独占一行：
+
+<image>
+@page
+分级、实际人数词、页面形态（comic / full page comic）、画格数量、布局、留白、全局光影及文字标签
+@non_character
+可选整页环境与非人物文字视觉说明
+Text: 需要上画的原文
+
+@panel P1
+本格位置、大小、构图、环境及非人物视觉演出
+@non_character
+可选本格旁白、声效、画外对白的形状与位置
+Text: 需要上画的原文
+
+@character C1
+boy 或 girl 或 other、当前镜头可见的完整外貌与衣着、动作表情及必要气泡视觉说明
+Text: 第一句原文
+
+第二句原文
+@negative
+本页其他人物中适用且互斥的特征，以及有依据的本人误画排除词
+@center x,y
+
+@panel P2
+...
+</image>
+
+语法要点：
+1. 每页只写一个 @page；每格每位可见人物写一个 @character C1、C2 等（自动映射为 NAI 原生人物插槽 char_captions）。
+2. 自动定位不写 @position；手动定位时在 @page 前写 @position manual，并在人物段末尾写 @center x,y（0~1 坐标）。
+3. 视觉说明在各段唯一末尾 Text: 之前；多句以空行分隔；无文字的段不写 Text:。
+4. 后台固定画风（${style?.name ?? '当前画风'}）与全局正负面由插件后端自动注入，勿在 <image> 中重复。`,
     `\n【漫画台导演参数】\n- 色彩模式: ${color.label} (${color.promptTags})\n- 分镜流派: ${pacing.label} (${pacing.promptTags})\n- 留白出血: ${gutter.label} (${gutter.promptTags})\n- 对白语言: ${lang.label}`,
     `\n【角色 Visual DNA 档案】\n${dnaBlock}`,
     wiBlock,
-    `\n【v5.1-r17 漫画导演与气泡铁律】\n1. 每页3至5格，严禁相邻两页重复同一种版面骨架，严禁全页平视站桩。\n2. 无对话页不写 speaking/talking，严禁出现空白气泡；有字页禁写 no text / without speech bubble。\n3. 有字页每格至多1个文字容器、每横行至多1个容器、单页最多3段；容器描写紧跟发言者词段，双人格禁用 his/her。\n4. text 字段内以字面量 \\n\\n 分隔，严禁角色名前缀、序号及「」""“”**【】{}()等包裹符号。\n5. 后台固定画师串与正负面由插件自动注入，勿在 base 中重复输出。`,
   ]
     .filter(Boolean)
     .join('\n');
