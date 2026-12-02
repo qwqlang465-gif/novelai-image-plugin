@@ -1,17 +1,18 @@
-# NovelAI Image Plugin
+# NAI Comic Studio
 
-专用于 NovelAI 生图的独立插件项目。目前是项目起点，功能与接入方式尚待确定。
+面向 **NovelAI (NAI)** 的漫画 / 分镜生成工作台与插件骨架。
 
-## 初步方向
+## 核心架构
 
-- 集中管理 NovelAI 生图所需的提示词、参数与生成任务。
-- 将账号凭据保留在使用者本地，不提交到仓库。
-- 后续确定宿主平台和插件接口后，再实现具体功能。
+- `src/types/comic.ts` — 漫画项目、分镜格、角色卡、画风预设、对白气泡的数据模型
+- `src/services/naiClient.ts` — NAI 生图 API 客户端（支持 V4 / V4.5 / V5 参数结构与多角色定位预留）
+- `src/services/promptCompiler.ts` — 中文分镜描述 → Danbooru / NAI Tag 编译器（支持画风串 + 角色固定词 + 分镜词拼接）
+- `src/services/comicLayout.ts` — 漫画拼页与分镜模板（四格、日漫网格等）
+- `src/App.tsx` — 工作台 UI 骨架（角色库、分镜编辑器、漫画预览）
 
-## 当前状态
+## 快速启动
 
-仓库已建立，尚无可运行的插件代码。
-
-## 安全约定
-
-不要提交 NovelAI API Key、会话令牌、个人生成记录或本地环境文件。
+```bash
+npm install
+npm run dev
+```
