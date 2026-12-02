@@ -1,4 +1,5 @@
-import type { CharacterProfile, ComicPanel, StylePreset } from '../types/comic';
+import { COMIC_LAYOUTS } from './comicLayout';
+import type { CharacterProfile, ComicPage, ComicPanel, SpeechBubble, StylePreset } from '../types/comic';
 
 /**
  * Starter Chinese-to-Danbooru dictionary for instant offline translation.
@@ -27,6 +28,8 @@ const ZH_TO_TAG_DICTIONARY: Array<[RegExp, string]> = [
   [/速度线|集中线/g, 'speed lines, emphasis lines'],
 ];
 
+const ORDINAL_WORDS = ['first', 'second', 'third', 'fourth'];
+
 /**
  * Converts a Chinese scene description into candidate Danbooru tags
  * using the local dictionary while preserving any existing English tags.
@@ -41,7 +44,6 @@ export function translateZhSceneToTags(sceneZh: string): string {
     }
   }
 
-  // Keep any ASCII/English comma-separated tags the user typed directly
   const asciiParts = sceneZh
     .split(/[,，\n]+/)
     .map((part) => part.trim())
@@ -52,7 +54,7 @@ export function translateZhSceneToTags(sceneZh: string): string {
 
 /**
  * Compiles global style preset, character base tags, camera tags, and scene tags
- * into final positive and negative prompts for a comic panel.
+ * into final positive and negative prompts for a single comic panel.
  */
 export function compilePanelPrompt(
   panel: ComicPanel,
@@ -89,4 +91,222 @@ export function compilePanelPrompt(
     prompt: positiveParts.join(', '),
     negative: negativeParts.join(', '),
   };
+}
+
+/**
+ * Sanitizes dialogue text per v5.1-r17 Text: protocol:
+ * strips speaker prefixes, numbering, and forbidden wrapper symbols.
+ */
+export function sanitizeDialogueText(raw: string): string {
+  return raw
+    .replace(/^[^:：]{1,12}[:：]\s*/, '')
+    .replace(/^\d+[.、]\s*/, '')
+    .replace(/[「」""“”*【】{}()（）[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getCharacterVisualRef(
+  profile: CharacterProfile | undefined,
+  isMultiCharPanel: boolean,
+  anchoredIds: Set<string>,
+): string {
+  if (!profile) return '';
+  const alias = profile.shortVisualAlias?.trim() || profile.name;
+  // v5.1-r17: multi-char panels only use short visual alias; full DNA is placed in single-char panels
+  if (isMultiCharPanel || anchoredIds.has(profile.id)) {
+    return alias;
+  }
+  anchoredIds.add(profile.id);
+  return `${alias}, ${profile.baseTags}`;
+}
+
+function formatBubbleSentence(
+  bubble: SpeechBubble,
+  ordinalIndex: number,
+  speakerRef: string,
+  isMultiChar: boolean,
+): string {
+  const ordinal = ORDINAL_WORDS[ordinalIndex] ?? `#${ordinalIndex + 1}`;
+  const horiz = bubble.x < 0.5 ? 'left' : 'right';
+  const vert = bubble.y < 0.5 ? 'upper' : 'lower';
+
+  if (bubble.style === 'narration') {
+    return `only one rectangular narration box in this panel (${ordinal} text container in the ${vert} ${horiz})`;
+  }
+  if (bubble.style === 'thought') {
+    return `only one thought bubble in this panel (${ordinal} text container in the ${vert} ${horiz}, belonging to ${speakerRef || 'the character'})`;
+  }
+  const target = isMultiChar
+    ? speakerRef || 'the speaking character'
+    : 'her mouth';
+  return `only one speech bubble in this panel (${ordinal} text container), The speech bubble is in the ${vert} ${horiz} of the panel, and its tail points to ${target}.`;
+}
+
+/**
+ * Compiles an entire ComicPage into a single-line v5.1-r17 NAI V5 Full manga prompt
+ * with staggered Visual DNA, same-side bubble pointing, and sanitized Text: protocol.
+ */
+export function compileV5ComicPagePrompt(
+  page: ComicPage,
+  style: StylePreset | undefined,
+  characters: CharacterProfile[],
+): { prompt: string; negative: string; textSegments: string[] } {
+  const layout = COMIC_LAYOUTS[page.layout];
+  const allBubbles = page.panels.flatMap((p) => p.bubbles);
+  const isSilentPage = allBubbles.length === 0;
+  const anchoredIds = new Set<string>();
+  const textSegments: string[] = [];
+
+  const headerParts = [
+    style?.artistTags,
+    `manga page, ${page.panels.length} panels, expressive asymmetric manga paneling, varied panel sizes, right-to-left comic reading order, top to bottom, clean panel borders, white gutters`,
+    isSilentPage ? 'silent comic, wordless comic, no text' : '',
+    style?.qualityTags,
+  ]
+    .map((s) => s?.trim())
+    .filter(Boolean);
+
+  let containerOrdinal = 0;
+
+  const panelDescriptions = page.panels.map((panel, idx) => {
+    const slot = layout.slots[idx];
+    const slotLabel = slot ? `panel ${idx + 1} (${slot.aspectLabel})` : `panel ${idx + 1}`;
+    const isMultiChar = panel.characters.length > 1;
+    const sceneTags = translateZhSceneToTags(panel.sceneDescriptionZh);
+
+    const charDescriptions = panel.characters.map((placement, cIdx) => {
+      const profile = characters.find((c) => c.id === placement.characterId);
+      const pos = isMultiChar ? (placement.centerX < 0.5 ? 'on the left' : 'on the right') : '';
+      const visualRef = getCharacterVisualRef(profile, isMultiChar, anchoredIds);
+      const speakingBubble = panel.bubbles.find(
+        (b) => b.speaker && profile?.name && b.speaker === profile.name,
+      ) ?? (cIdx === 0 ? panel.bubbles[0] : undefined);
+
+      const parts = [pos, visualRef, placement.actionTags].filter(Boolean);
+
+      if (speakingBubble && speakingBubble.style !== 'narration') {
+        parts.push(speakingBubble.style === 'shout' ? 'open mouth, shouting' : 'open mouth, speaking');
+        const bubbleSentence = formatBubbleSentence(
+          speakingBubble,
+          containerOrdinal++,
+          `${visualRef}${pos ? ` ${pos}` : ''}`.trim(),
+          isMultiChar,
+        );
+        parts.push(bubbleSentence);
+        textSegments.push(sanitizeDialogueText(speakingBubble.text));
+      } else if (panel.bubbles.length > 0 && isMultiChar) {
+        parts.push('closed mouth, silent, listening');
+      }
+
+      return parts.join(', ');
+    });
+
+    // Handle narration or unattached bubbles
+    if (panel.bubbles.length > 0 && panel.characters.length === 0) {
+      const b = panel.bubbles[0];
+      charDescriptions.push(formatBubbleSentence(b, containerOrdinal++, '', false));
+      textSegments.push(sanitizeDialogueText(b.text));
+    } else if (panel.bubbles.some((b) => b.style === 'narration')) {
+      const nb = panel.bubbles.find((b) => b.style === 'narration')!;
+      charDescriptions.push(formatBubbleSentence(nb, containerOrdinal++, '', isMultiChar));
+      textSegments.push(sanitizeDialogueText(nb.text));
+    }
+
+    const panelBody = [
+      slotLabel,
+      panel.cameraTags,
+      ...charDescriptions,
+      sceneTags,
+      panel.bubbles.length === 0 ? 'silent panel, wordless' : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+
+    return panelBody;
+  });
+
+  // Ensure no accidental single-line breaks or forbidden `no text` on voiced pages
+  let assembled = [...headerParts, ...panelDescriptions].join('; ');
+  if (!isSilentPage) {
+    assembled = assembled
+      .replace(/\bno text\b/gi, '')
+      .replace(/\bwithout speech bubble\b/gi, '')
+      .replace(/,\s*,/g, ',');
+  }
+
+  // Append literal \n\n Text: protocol at the very end when voiced
+  if (!isSilentPage && textSegments.length > 0) {
+    assembled = `${assembled} Text: ${textSegments.join('\\n\\n')}`;
+  }
+
+  // Strip real newlines so the prompt stays strictly single-line
+  assembled = assembled.replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+
+  return {
+    prompt: assembled,
+    negative: style?.negativeTags ?? '',
+    textSegments,
+  };
+}
+
+export interface V5ValidationIssue {
+  level: 'error' | 'warn';
+  message: string;
+}
+
+/**
+ * Validates a compiled v5.1-r17 page prompt against key comic production rules.
+ */
+export function validateV5ComicPage(
+  page: ComicPage,
+  compiledPrompt: string,
+  textSegments: string[],
+): V5ValidationIssue[] {
+  const issues: V5ValidationIssue[] = [];
+  const totalBubbles = page.panels.reduce((acc, p) => acc + p.bubbles.length, 0);
+
+  if (page.panels.length < 3 || page.panels.length > 5) {
+    issues.push({ level: 'warn', message: `当前页有 ${page.panels.length} 格，建议保持 3 至 5 格。` });
+  }
+
+  if (totalBubbles > 3) {
+    issues.push({ level: 'error', message: `单页有 ${totalBubbles} 个文字容器，v5.1-r17 规定单页最多 3 段对白。` });
+  }
+
+  for (const panel of page.panels) {
+    if (panel.bubbles.length > 1) {
+      issues.push({ level: 'error', message: `「${panel.title}」包含 ${panel.bubbles.length} 个气泡，每格最多 1 个。` });
+    }
+    for (const b of panel.bubbles) {
+      const clean = sanitizeDialogueText(b.text);
+      if (clean.length > 18) {
+        issues.push({
+          level: 'warn',
+          message: `「${panel.title}」对白达 ${clean.length} 字（建议 6~18 字），可拆到相邻两格。`,
+        });
+      }
+    }
+  }
+
+  if (totalBubbles > 0 && /\b(no text|without speech bubble)\b/i.test(compiledPrompt)) {
+    issues.push({ level: 'error', message: '有字页正面提示词中禁止出现 no text 或 without speech bubble。' });
+  }
+
+  if (totalBubbles !== textSegments.length) {
+    issues.push({
+      level: 'error',
+      message: `有字容器数 (${totalBubbles}) 与 Text: 段数 (${textSegments.length}) 不一致。`,
+    });
+  }
+
+  const approxTokens = Math.ceil(compiledPrompt.length / 4);
+  if (approxTokens > 1400) {
+    issues.push({
+      level: 'warn',
+      message: `提示词估算约 ${approxTokens} Tokens，接近 V5 Full 上限 (~1471 Tokens)。`,
+    });
+  }
+
+  return issues;
 }

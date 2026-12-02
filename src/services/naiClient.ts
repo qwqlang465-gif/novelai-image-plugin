@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import type { ComicPanel, CharacterProfile, NaiApiConfig, NaiModelId } from '../types/comic';
 
 export interface NaiGeneratePayload {
@@ -39,29 +40,33 @@ export interface NaiGeneratePayload {
 }
 
 /**
- * Builds an NAI API payload from a comic panel, supporting V4+ multi-character
- * positioning when the selected model belongs to the V4/V4.5 family.
+ * Builds an NAI API payload from a comic panel, supporting V4/V4.5/V5
+ * multi-character positioning when character placements are present.
  */
 export function buildNaiPayload(
   panel: ComicPanel,
   characters: CharacterProfile[],
   model: NaiModelId,
   config: NaiApiConfig,
+  options?: { useCharCoords?: boolean },
 ): NaiGeneratePayload {
   const seed = panel.seed ?? Math.floor(Math.random() * 2_147_483_647);
-  const isV4Plus = model.startsWith('nai-diffusion-4');
+  const isV4Plus = model.startsWith('nai-diffusion-4') || model.startsWith('nai-diffusion-5');
+  const useCharCoords = options?.useCharCoords ?? true;
 
-  const charCaptions = panel.characters
-    .map((placement) => {
-      const profile = characters.find((c) => c.id === placement.characterId);
-      if (!profile) return null;
-      const caption = [profile.baseTags, placement.actionTags].filter(Boolean).join(', ');
-      return {
-        char_caption: caption,
-        centers: [{ x: placement.centerX, y: placement.centerY }],
-      };
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null);
+  const charCaptions = useCharCoords
+    ? panel.characters
+        .map((placement) => {
+          const profile = characters.find((c) => c.id === placement.characterId);
+          if (!profile) return null;
+          const caption = [profile.baseTags, placement.actionTags].filter(Boolean).join(', ');
+          return {
+            char_caption: caption,
+            centers: [{ x: placement.centerX, y: placement.centerY }],
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
 
   const parameters: NaiGeneratePayload['parameters'] = {
     width: panel.width,
@@ -105,14 +110,31 @@ export function buildNaiPayload(
 }
 
 /**
- * Calls NovelAI's `/ai/generate-image` endpoint (via Vite proxy or custom relay).
- * Note: NAI returns a ZIP binary containing the generated PNG; full ZIP unpacking
- * (e.g. via `jszip`) can be wired here when connecting a live token.
+ * Unpacks the PNG image returned inside NovelAI's ZIP response.
+ */
+export async function extractPngFromNaiZip(buffer: ArrayBuffer): Promise<string> {
+  const zip = await JSZip.loadAsync(buffer);
+  const imageEntry = Object.values(zip.files).find(
+    (file) => !file.dir && /\.(png|webp|jpg|jpeg)$/i.test(file.name),
+  );
+
+  if (!imageEntry) {
+    throw new Error('NAI 返回的压缩包中未找到图片文件');
+  }
+
+  const base64 = await imageEntry.async('base64');
+  const ext = imageEntry.name.split('.').pop()?.toLowerCase() ?? 'png';
+  const mime = ext === 'jpg' ? 'jpeg' : ext;
+  return `data:image/${mime};base64,${base64}`;
+}
+
+/**
+ * Calls NovelAI's `/ai/generate-image` endpoint and returns a displayable data URL.
  */
 export async function generatePanelImage(
   payload: NaiGeneratePayload,
   config: NaiApiConfig,
-): Promise<ArrayBuffer> {
+): Promise<string> {
   if (!config.token.trim()) {
     throw new Error('请先配置 NovelAI API Token');
   }
@@ -132,5 +154,6 @@ export async function generatePanelImage(
     throw new Error(`NAI 请求失败 (${response.status}): ${errorText}`);
   }
 
-  return response.arrayBuffer();
+  const buffer = await response.arrayBuffer();
+  return extractPngFromNaiZip(buffer);
 }

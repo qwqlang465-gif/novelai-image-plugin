@@ -1,25 +1,47 @@
 import { useMemo, useState } from 'react';
 import { DEFAULT_NAI_CONFIG, DEFAULT_PROJECT } from './data/defaultProject';
 import { COMIC_LAYOUTS } from './services/comicLayout';
-import { buildNaiPayload } from './services/naiClient';
-import { compilePanelPrompt } from './services/promptCompiler';
+import { buildNaiPayload, generatePanelImage } from './services/naiClient';
+import {
+  compilePanelPrompt,
+  compileV5ComicPagePrompt,
+  validateV5ComicPage,
+} from './services/promptCompiler';
 import type { ComicPanel, ComicProject, NaiApiConfig, NaiModelId, PageLayoutId } from './types/comic';
+
+type CompileMode = 'v5-page' | 'single-panel';
 
 export function App() {
   const [project, setProject] = useState<ComicProject>(DEFAULT_PROJECT);
   const [apiConfig, setApiConfig] = useState<NaiApiConfig>(DEFAULT_NAI_CONFIG);
   const [activePanelIndex, setActivePanelIndex] = useState(0);
+  const [compileMode, setCompileMode] = useState<CompileMode>('v5-page');
   const [payloadPreview, setPayloadPreview] = useState<string>('');
+  const [pageImageUrl, setPageImageUrl] = useState<string>('');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [genError, setGenError] = useState<string>('');
 
   const page = project.pages[0];
   const activePanel = page.panels[activePanelIndex] ?? page.panels[0];
   const activeStyle = project.styles.find((s) => s.id === project.activeStyleId);
   const layoutTemplate = COMIC_LAYOUTS[page.layout];
 
-  const compiled = useMemo(
+  const compiledPanel = useMemo(
     () => compilePanelPrompt(activePanel, activeStyle, project.characters),
     [activePanel, activeStyle, project.characters],
   );
+
+  const compiledPage = useMemo(
+    () => compileV5ComicPagePrompt(page, activeStyle, project.characters),
+    [page, activeStyle, project.characters],
+  );
+
+  const v5Issues = useMemo(
+    () => validateV5ComicPage(page, compiledPage.prompt, compiledPage.textSegments),
+    [page, compiledPage],
+  );
+
+  const activeCompiled = compileMode === 'v5-page' ? compiledPage : compiledPanel;
 
   const updateActivePanel = (patch: Partial<ComicPanel>) => {
     setProject((prev) => ({
@@ -35,20 +57,56 @@ export function App() {
     }));
   };
 
-  const handlePreviewPayload = () => {
+  const buildCurrentPayload = () => {
+    if (compileMode === 'v5-page') {
+      const pagePanel: ComicPanel = {
+        ...activePanel,
+        width: 832,
+        height: 1216,
+        compiledPrompt: compiledPage.prompt,
+        compiledNegative: compiledPage.negative,
+      };
+      return buildNaiPayload(pagePanel, project.characters, project.model, apiConfig, {
+        useCharCoords: false,
+      });
+    }
+
     const panelWithCompiled: ComicPanel = {
       ...activePanel,
-      compiledPrompt: compiled.prompt,
-      compiledNegative: compiled.negative,
+      compiledPrompt: compiledPanel.prompt,
+      compiledNegative: compiledPanel.negative,
     };
-    const payload = buildNaiPayload(panelWithCompiled, project.characters, project.model, apiConfig);
-    setPayloadPreview(JSON.stringify(payload, null, 2));
+    return buildNaiPayload(panelWithCompiled, project.characters, project.model, apiConfig, {
+      useCharCoords: true,
+    });
+  };
+
+  const handlePreviewPayload = () => {
+    setPayloadPreview(JSON.stringify(buildCurrentPayload(), null, 2));
+  };
+
+  const handleGenerate = async () => {
+    setGenError('');
+    setIsGenerating(true);
+    try {
+      const payload = buildCurrentPayload();
+      const imageUrl = await generatePanelImage(payload, apiConfig);
+      if (compileMode === 'v5-page') {
+        setPageImageUrl(imageUrl);
+      } else {
+        updateActivePanel({ generatedImageUrl: imageUrl });
+      }
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : '生图失败');
+    } finally {
+      setIsGenerating(false);
+    }
   };
 
   return (
     <div className="studio-shell">
       <header className="studio-header">
-        <strong>NAI Comic Studio · 漫画分镜工作台骨架</strong>
+        <strong>NAI Comic Studio · 私人漫画插件工作台 (v5.1-r17 引擎)</strong>
         <span style={{ fontSize: 12, color: '#9aa7bd' }}>{project.title}</span>
       </header>
 
@@ -62,6 +120,7 @@ export function App() {
               value={project.model}
               onChange={(e) => setProject((p) => ({ ...p, model: e.target.value as NaiModelId }))}
             >
+              <option value="nai-diffusion-5-full">NAI Diffusion 5 Full</option>
               <option value="nai-diffusion-4-5-full">NAI Diffusion 4.5 Full</option>
               <option value="nai-diffusion-4-5-curated">NAI Diffusion 4.5 Curated</option>
               <option value="nai-diffusion-4-full">NAI Diffusion 4 Full</option>
@@ -76,7 +135,7 @@ export function App() {
             />
           </label>
           <label>
-            NovelAI Token
+            NovelAI Token（已自动读取本地 .env.local）
             <input
               type="password"
               placeholder="pst-..."
@@ -102,17 +161,20 @@ export function App() {
         </div>
 
         <div className="card">
-          <h3>角色固定词库 ({project.characters.length})</h3>
+          <h3>角色 Visual DNA ({project.characters.length})</h3>
           {project.characters.map((char) => (
             <div key={char.id} style={{ borderTop: '1px solid #262b36', paddingTop: 6 }}>
               <strong style={{ fontSize: 12 }}>{char.name}</strong>
+              {char.shortVisualAlias && (
+                <div style={{ fontSize: 11, color: '#7dd3fc' }}>简称: {char.shortVisualAlias}</div>
+              )}
               <div style={{ fontSize: 11, color: '#8f9bb3' }}>{char.baseTags}</div>
             </div>
           ))}
         </div>
       </aside>
 
-      {/* Center Column: Panel Editor & Chinese-to-Tag Compiler */}
+      {/* Center Column: Panel Editor & v5.1-r17 Compiler */}
       <main className="studio-column">
         <div className="panel-tabs">
           {page.panels.map((p, idx) => (
@@ -142,29 +204,84 @@ export function App() {
               onChange={(e) => updateActivePanel({ cameraTags: e.target.value })}
             />
           </label>
+          <label>
+            当前格首条对白（留空则为静默格）
+            <input
+              value={activePanel.bubbles[0]?.text ?? ''}
+              placeholder="输入对白（建议 6~18 汉字）"
+              onChange={(e) => {
+                const text = e.target.value;
+                const prev = activePanel.bubbles[0];
+                updateActivePanel({
+                  bubbles: text
+                    ? [
+                        prev
+                          ? { ...prev, text }
+                          : { id: `b-${activePanel.id}`, text, x: 0.5, y: 0.2, style: 'normal' },
+                      ]
+                    : [],
+                });
+              }}
+            />
+          </label>
         </div>
 
         <div className="card">
-          <h3>编译后的最终 NAI 提示词</h3>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h3>编译后的最终 NAI 提示词</h3>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                className={compileMode === 'v5-page' ? 'active' : 'secondary'}
+                onClick={() => setCompileMode('v5-page')}
+              >
+                v5.1 整页漫画模式
+              </button>
+              <button
+                className={compileMode === 'single-panel' ? 'active' : 'secondary'}
+                onClick={() => setCompileMode('single-panel')}
+              >
+                单格精绘模式
+              </button>
+            </div>
+          </div>
+
+          {compileMode === 'v5-page' && v5Issues.length > 0 && (
+            <div style={{ fontSize: 12, color: '#fbbf24', display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {v5Issues.map((issue, i) => (
+                <div key={i}>
+                  [{issue.level === 'error' ? '错误' : '提示'}] {issue.message}
+                </div>
+              ))}
+            </div>
+          )}
+
           <label>
-            正向 Prompt（画风 + 镜头 + 角色 + 场景 + 质量）
-            <textarea readOnly value={compiled.prompt} />
+            正向 Prompt
+            <textarea readOnly rows={4} value={activeCompiled.prompt} />
           </label>
           <label>
             负面 Negative Prompt
-            <textarea readOnly value={compiled.negative} />
+            <textarea readOnly rows={2} value={activeCompiled.negative} />
           </label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button onClick={handlePreviewPayload}>生成当前格 API Payload 预览</button>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button onClick={handleGenerate} disabled={isGenerating}>
+              {isGenerating ? '正在调用 NAI 生图...' : compileMode === 'v5-page' ? '一键生成整页漫画' : '生成当前分镜'}
+            </button>
+            <button className="secondary" onClick={handlePreviewPayload}>
+              查看 API Payload
+            </button>
           </div>
+
+          {genError && <div style={{ color: '#f87171', fontSize: 12 }}>{genError}</div>}
           {payloadPreview && <pre className="payload-preview">{payloadPreview}</pre>}
         </div>
       </main>
 
-      {/* Right Column: Manga Page Layout Preview */}
+      {/* Right Column: Manga Page Layout / Generated Output Preview */}
       <section className="studio-column">
         <div className="card">
-          <h3>漫画拼页排版</h3>
+          <h3>漫画拼页排版与出图预览</h3>
           <label>
             页面版式模板
             <select
@@ -187,41 +304,56 @@ export function App() {
           </label>
         </div>
 
-        <div
-          className="comic-canvas"
-          style={{
-            gridTemplateColumns: `repeat(${layoutTemplate.columns}, 1fr)`,
-            gridTemplateRows: `repeat(${layoutTemplate.rows}, minmax(110px, 1fr))`,
-          }}
-        >
-          {layoutTemplate.slots.map((slot, idx) => {
-            const panel = page.panels[idx];
-            if (!panel) return null;
-            return (
-              <div
-                key={panel.id}
-                className={`comic-slot ${idx === activePanelIndex ? 'selected' : ''}`}
-                style={{ gridColumn: slot.gridColumn, gridRow: slot.gridRow }}
-                onClick={() => setActivePanelIndex(idx)}
-              >
-                <div style={{ fontSize: 11, fontWeight: 600 }}>
-                  {panel.title} ({slot.aspectLabel})
-                </div>
-                <div style={{ fontSize: 11, color: '#52525b' }}>{panel.sceneDescriptionZh}</div>
-                {panel.bubbles.map((b) => (
-                  <div
-                    key={b.id}
-                    className={`bubble-tag ${b.style}`}
-                    style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%` }}
-                  >
-                    {b.speaker ? `${b.speaker}: ` : ''}
-                    {b.text}
+        {compileMode === 'v5-page' && pageImageUrl ? (
+          <div className="card">
+            <h3>V5 整页漫画生成结果</h3>
+            <img src={pageImageUrl} alt="Generated Manga Page" style={{ width: '100%', borderRadius: 6 }} />
+          </div>
+        ) : (
+          <div
+            className="comic-canvas"
+            style={{
+              gridTemplateColumns: `repeat(${layoutTemplate.columns}, 1fr)`,
+              gridTemplateRows: `repeat(${layoutTemplate.rows}, minmax(110px, 1fr))`,
+            }}
+          >
+            {layoutTemplate.slots.map((slot, idx) => {
+              const panel = page.panels[idx];
+              if (!panel) return null;
+              return (
+                <div
+                  key={panel.id}
+                  className={`comic-slot ${idx === activePanelIndex ? 'selected' : ''}`}
+                  style={{
+                    gridColumn: slot.gridColumn,
+                    gridRow: slot.gridRow,
+                    backgroundImage: panel.generatedImageUrl ? `url(${panel.generatedImageUrl})` : undefined,
+                    backgroundSize: 'cover',
+                    backgroundPosition: 'center',
+                  }}
+                  onClick={() => setActivePanelIndex(idx)}
+                >
+                  <div style={{ fontSize: 11, fontWeight: 600, background: 'rgba(255,255,255,0.85)', padding: '2px 4px', borderRadius: 4 }}>
+                    {panel.title} ({slot.aspectLabel})
                   </div>
-                ))}
-              </div>
-            );
-          })}
-        </div>
+                  {!panel.generatedImageUrl && (
+                    <div style={{ fontSize: 11, color: '#52525b' }}>{panel.sceneDescriptionZh}</div>
+                  )}
+                  {panel.bubbles.map((b) => (
+                    <div
+                      key={b.id}
+                      className={`bubble-tag ${b.style}`}
+                      style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%` }}
+                    >
+                      {b.speaker ? `${b.speaker}: ` : ''}
+                      {b.text}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );

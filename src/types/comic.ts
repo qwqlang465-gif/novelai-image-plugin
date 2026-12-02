@@ -1,4 +1,5 @@
 export type NaiModelId =
+  | 'nai-diffusion-5-full'
   | 'nai-diffusion-4-5-full'
   | 'nai-diffusion-4-5-curated'
   | 'nai-diffusion-4-full'
@@ -7,6 +8,8 @@ export type NaiModelId =
 export interface CharacterProfile {
   id: string;
   name: string;
+  /** Short non-confusable English visual alias for multi-character panels (v5.1-r17) */
+  shortVisualAlias?: string;
   /** Fixed appearance tags shared across panels for character consistency */
   baseTags: string;
   negativeTags?: string;

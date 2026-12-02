@@ -1,7 +1,7 @@
 import type { ComicProject, NaiApiConfig } from '../types/comic';
 
 export const DEFAULT_NAI_CONFIG: NaiApiConfig = {
-  token: '',
+  token: import.meta.env.VITE_NAI_TOKEN ?? '',
   baseUrl: '/api/nai',
   steps: 28,
   scale: 5,
@@ -11,7 +11,7 @@ export const DEFAULT_NAI_CONFIG: NaiApiConfig = {
 export const DEFAULT_PROJECT: ComicProject = {
   id: 'demo-comic-1',
   title: '放学后的天台（示例漫画）',
-  model: 'nai-diffusion-4-5-full',
+  model: 'nai-diffusion-5-full',
   activeStyleId: 'manga-color',
   styles: [
     {
@@ -33,11 +33,13 @@ export const DEFAULT_PROJECT: ComicProject = {
     {
       id: 'char-1',
       name: '小樱',
+      shortVisualAlias: 'tall black-haired girl in serafuku',
       baseTags: '1girl, black hair, long hair, straight hair, blue eyes, school uniform, serafuku',
     },
     {
       id: 'char-2',
       name: '白羽',
+      shortVisualAlias: 'petite silver-haired twintails girl in cardigan',
       baseTags: '1girl, silver hair, twintails, red eyes, cardigan, school uniform',
     },
   ],
