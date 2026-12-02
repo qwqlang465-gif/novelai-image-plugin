@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import JSZip from 'jszip';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Reuse an existing Playwright install: PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs.
@@ -28,7 +29,7 @@ window.ctx = {
  async saveChat(){if(window.silentSaveFailure) return; if(window.failSave) throw Error('模拟存档失败'); sessionStorage.setItem('chat',JSON.stringify(this.chat));},
  getRequestHeaders(){return {'Content-Type':'application/json','X-CSRF-Token':'synthetic-test'}},
  setExtensionPrompt(key,value){promptValues.set(key,value)},
- eventTypes:Object.fromEntries(['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED','GENERATION_ENDED','MESSAGE_UPDATED','MESSAGE_SWIPED','CHAT_CHANGED','MORE_MESSAGES_LOADED'].map(x=>[x,x])),
+ eventTypes:Object.fromEntries(['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED','GENERATION_AFTER_COMMANDS','GENERATION_ENDED','GENERATION_STOPPED','MESSAGE_UPDATED','MESSAGE_SWIPED','CHAT_CHANGED','MORE_MESSAGES_LOADED'].map(x=>[x,x])),
  eventSource:{on(type,fn){if(!handlers.has(type)) handlers.set(type,new Set());handlers.get(type).add(fn)},removeListener(type,fn){handlers.get(type)?.delete(fn)},async emit(type,...args){for(const fn of handlers.get(type)||[]) await fn(...args)}}
 };
 window.listenerCount=()=>[...handlers.values()].reduce((n,s)=>n+s.size,0);
@@ -56,15 +57,6 @@ const server = http.createServer(async (req, res) => {
             else json({ ok: true });
             return;
         }
-        if (url.pathname === '/mock/api/nai/generate') {
-            state.generations++;
-            let body = ''; for await (const chunk of req) body += chunk;
-            state.prompts.push(JSON.parse(body).payload.input);
-            if (state.delay) await new Promise((resolve) => setTimeout(resolve, state.delay));
-            if (state.failGenerate-- > 0 || state.offline) { json({ error: '模拟 NAI 失败' }, 503); return; }
-            json({ imageUrl: '/mock/outputs/test.png', imageData: `data:image/png;base64,${pixel}` }); return;
-        }
-        if (url.pathname === '/mock/outputs/test.png') { res.setHeader('Content-Type', 'image/png'); res.end(Buffer.from(pixel, 'base64')); return; }
         if (url.pathname === '/api/images/upload') {
             assert.equal(req.headers['x-csrf-token'], 'synthetic-test');
             state.uploads++;
@@ -93,6 +85,24 @@ const browser = await playwright.chromium.launch({ channel: 'msedge', headless: 
 const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
+const zip = new JSZip();
+zip.file('responses/data.json', '{}');
+zip.file('responses/image_0.png', Buffer.from(pixel, 'base64'));
+const naiResponse = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+await page.route('https://image.novelai.net/ai/generate-image', async (route) => {
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type',
+        'access-control-allow-methods': 'POST' };
+    if (route.request().method() === 'OPTIONS') { await route.fulfill({ status: 204, headers }); return; }
+    assert.equal(route.request().headers().authorization, 'Bearer pst-browser-fixture');
+    state.generations++;
+    state.prompts.push(route.request().postDataJSON().input);
+    if (state.delay) await new Promise((resolve) => setTimeout(resolve, state.delay));
+    if (state.failGenerate-- > 0 || state.offline) {
+        await route.fulfill({ status: 503, headers, json: { error: '模拟 NAI 失败' } }).catch(() => {});
+    } else {
+        await route.fulfill({ status: 200, headers, contentType: 'application/zip', body: naiResponse }).catch(() => {});
+    }
+});
 let checks = 0;
 const pass = (label) => { checks++; console.log(`PASS ${label}`); };
 const imagesReady = async (count) => page.waitForFunction((n) => [...document.querySelectorAll('.nai-comic-card img')].filter((img) => img.complete && img.naturalWidth > 0).length === n, count);
@@ -100,24 +110,50 @@ const idle = () => page.waitForFunction(() => ![...document.querySelectorAll('.n
 try {
     await page.goto(origin);
     await page.waitForFunction(() => window.__naiComicStudioBooted === true);
-    await page.evaluate((url) => { ctx.extensionSettings['nai-comic-studio'].backendUrl = `${url}/mock`; ctx.saveSettingsDebounced(); }, origin);
     const drawer = page.locator('#nai-comic-studio-drawer');
     await drawer.locator('.qwqlang-drawer-toggle').click();
     assert.equal(await drawer.locator('.inline-drawer-content').isVisible(), true);
-    pass('module URL resolution and drawer toggle');
+    assert.equal(await drawer.locator('[data-qwqlang-settings]').count(), 0);
+    await drawer.locator('#qwqlang_show_ball').uncheck();
+    assert.equal(await page.locator('#qwqlang-fab').isVisible(), false);
+    await drawer.locator('#qwqlang_show_ball').check();
+    await drawer.locator('#qwqlang_ball_size').selectOption('large');
+    assert.equal((await page.locator('#qwqlang-fab').boundingBox()).width, 66);
+    const ball = await page.locator('#qwqlang-fab').boundingBox();
+    await page.mouse.move(ball.x + 30, ball.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(ball.x - 80, ball.y - 60, { steps: 5 });
+    await page.mouse.up();
+    assert.equal(await page.locator('#qwqlang-modal-overlay').count(), 0);
+    const moved = await page.locator('#qwqlang-fab').boundingBox();
+    assert.ok(moved.x < ball.x);
+    await page.reload();
+    await page.locator('#qwqlang-fab').waitFor();
+    assert.equal((await page.locator('#qwqlang-fab').boundingBox()).x, moved.x);
+    pass('extension drawer manages only the round launcher and persists drag position');
+
+    await page.evaluate(() => addMessage('<image>@page\nno-key-yet</image>'));
+    await page.locator('.nai-comic-card').getByText('请在漫画台保存密钥', { exact: false }).waitFor();
+    assert.equal(state.generations, 0);
+    await page.evaluate(() => { ctx.chat = []; mount(); });
+    pass('automatic mode waits for a saved key without attempting a paid request');
 
     await page.locator('#qwqlang-fab').focus(); await page.keyboard.press('Enter');
     await page.locator('#qwqlang-modal-overlay').waitFor();
     pass('floating launcher keyboard access');
     const modal = page.locator('#qwqlang-modal-overlay');
+    await modal.locator('#nc_nai_token').fill('pst-browser-fixture');
+    await modal.locator('#nc_save_key').click();
+    await modal.getByText('此浏览器已保存密钥', { exact: false }).waitFor();
+    assert.equal(await page.evaluate(() => JSON.stringify(ctx.extensionSettings).includes('pst-browser-fixture')), false);
+    assert.equal(await modal.locator('#nc_backend').count(), 0);
+    await modal.locator('[data-tab="style"]').click();
     await modal.locator('#nc_style_select').selectOption('none');
     await modal.locator('#nc_width').fill('960'); await modal.locator('#nc_width').dispatchEvent('change');
-    assert.equal(await drawer.locator('#nc_style_select').inputValue(), 'none');
-    assert.equal(await drawer.locator('#nc_width').inputValue(), '960');
     await modal.locator('#nc_model').selectOption('nai-diffusion-5-full-medium');
     assert.equal(await modal.locator('#nc_steps').inputValue(), '14');
     assert.equal(await modal.locator('#nc_steps').isDisabled(), true);
-    assert.equal(await drawer.locator('#nc_style_neg').isDisabled(), true);
+    assert.equal(await modal.locator('#nc_style_neg').isDisabled(), true);
     await modal.locator('#nc_model').selectOption('nai-diffusion-5-full');
     assert.equal(await modal.locator('#nc_steps').inputValue(), '28');
     assert.equal(await modal.locator('#nc_steps').isDisabled(), false);
@@ -125,23 +161,23 @@ try {
     await modal.locator('#nc_reset_entries_btn').click();
     assert.equal(await modal.locator('[data-pane="prompts"]').isVisible(), true);
     await page.keyboard.press('Escape');
-    pass('two settings panels stay synchronized and preserve selected tab');
+    pass('key stays in browser storage, and style settings retain the selected tab');
 
     await page.evaluate(async () => { await addMessage('正文 <image>\n@page\nfirst-page\n</image>\n<image>\n@page\nsecond-page\n</image>'); });
     await imagesReady(2); await idle();
-    await page.waitForFunction(() => ctx.chat[0].extra['nai-comic-studio'].pages.filter((p) => p.stored).length === 2);
+    await page.waitForFunction(() => ctx.chat[0].extra?.['nai-comic-studio']?.pages.filter((p) => p?.stored).length === 2);
     assert.equal(state.generations, 2); assert.equal(state.uploads, 2);
     const snapshot = await page.evaluate(() => JSON.parse(sessionStorage.getItem('chat')));
     assert.match(snapshot[0].extra['nai-comic-studio'].pages[0].url, /^\/user\/images\/qwqlang\//);
     assert.equal(snapshot[0].swipe_info[0].extra['nai-comic-studio'].pages.length, 2);
-    pass('two generated pages saved as image files, chat metadata, and swipe metadata');
+    pass('direct NovelAI ZIP is unpacked and saved in Tavern chat and swipe metadata');
 
     state.offline = true;
     await page.reload(); await imagesReady(2);
     assert.equal(state.generations, 2);
     await page.evaluate(() => ctx.eventSource.emit('CHAT_CHANGED'));
     await imagesReady(2); assert.equal(state.generations, 2);
-    pass('refresh and chat switching restore disk cache with generation backend offline');
+    pass('refresh and chat switching restore disk cache with NovelAI offline');
     state.offline = false;
 
     const beforeContinue = state.generations;
@@ -224,7 +260,7 @@ try {
     await page.evaluate(async () => { ctx.chat = []; mount(); await addMessage('<image>@page\nupload-retry</image>'); });
     const saveButton = page.getByRole('button', { name: '重试保存（不重新生图）', exact: true });
     await saveButton.waitFor(); const beforeSave = state.generations;
-    await saveButton.click(); await page.waitForFunction(() => ctx.chat[0].extra['nai-comic-studio'].pages[0].stored);
+    await saveButton.click(); await page.waitForFunction(() => ctx.chat[0].extra?.['nai-comic-studio']?.pages[0]?.stored);
     assert.equal(state.generations, beforeSave);
     pass('failed Tavern upload retries storage without regenerating');
 
@@ -233,7 +269,7 @@ try {
         ctx.chat = []; mount(); await addMessage('<image>@page\nhttp-tavern-upload</image>');
     });
     await page.waitForFunction(() => ctx.chat[0].extra?.['nai-comic-studio']?.pages[0]?.stored || document.querySelector('[data-nai-retry]'));
-    assert.equal(await page.evaluate(() => ctx.chat[0].extra['nai-comic-studio'].pages[0].stored), true);
+    assert.equal(await page.evaluate(() => ctx.chat[0].extra?.['nai-comic-studio']?.pages[0]?.stored), true);
     pass('HTTP Tavern without crypto.randomUUID still persists generated images');
 
     state.delay = 600;
@@ -266,7 +302,7 @@ try {
     assert.equal(await page.evaluate(() => [...promptValues.values()].every((value) => value === '')), true);
     await page.evaluate(async () => { const module = await import('/scripts/extensions/third-party/qwqlang/st-extension/index.js'); module.onEnable(); });
     await page.waitForFunction(() => window.__naiComicStudioBooted);
-    assert.equal(await page.evaluate(() => listenerCount()), 7);
+    assert.equal(await page.evaluate(() => listenerCount()), 9);
     pass('disable removes listeners and injected prompts; reenable subscribes once');
 
     await page.goto(`${origin}/?late=1`);
@@ -338,6 +374,7 @@ try {
 
     await page.locator('#qwqlang-fab').click();
     const settings = page.locator('#qwqlang-modal-overlay');
+    await settings.locator('[data-tab="style"]').click();
     await settings.locator('#nc_style_import > summary').click();
     const styleBeforeImport = await settings.locator('#nc_style_select').inputValue();
     const promptsBeforeImport = await page.evaluate(() => [...promptValues]);
@@ -382,9 +419,23 @@ try {
     await settings.locator('#nc_inject_enabled').check();
     assert.equal(await page.evaluate(() => [...promptValues.values()].some((text) => text.includes('my-plugin-only-prompt'))), true);
     assert.equal(await page.evaluate(() => JSON.stringify(ctx.chatCompletionSettings)), nativePreset);
+    const edited = settings.locator(`[data-entry-id="${customId}"]`);
+    await settings.locator('#nc_search_entries').fill('my-plugin-only-prompt');
+    assert.equal(await settings.locator('.nai-entry-card:visible').count(), 1);
+    await edited.locator('.nc-entry-trigger').selectOption('continue');
+    await page.evaluate(() => ctx.eventSource.emit('GENERATION_AFTER_COMMANDS', 'normal'));
+    assert.equal(await page.evaluate(() => [...promptValues.values()].some((text) => text.includes('my-plugin-only-prompt'))), false);
+    await page.evaluate(() => ctx.eventSource.emit('GENERATION_AFTER_COMMANDS', 'continue'));
+    assert.equal(await page.evaluate(() => [...promptValues.values()].some((text) => text.includes('my-plugin-only-prompt'))), true);
+    await page.evaluate(() => ctx.eventSource.emit('GENERATION_STOPPED'));
+    assert.equal(await page.evaluate(() => [...promptValues.values()].some((text) => text.includes('my-plugin-only-prompt'))), false);
+    await edited.getByRole('button', { name: '复制条目' }).click();
+    const copy = settings.locator('.nai-entry-card').filter({ has: page.getByText('我自己的漫画条目（副本）', { exact: true }) });
+    assert.equal(await copy.locator('.nc-entry-enable').isChecked(), false);
+    assert.equal(await copy.locator('.nc-entry-content').inputValue(), 'my-plugin-only-prompt');
     await page.screenshot({ path: path.join(temp, 'prompt-panel.png') });
     await settings.locator('#nc_inject_enabled').uncheck();
-    pass('plugin prompt entries can be edited and reordered with opt-in delivery and unchanged Tavern preset');
+    pass('prompt search, copy, order and trigger conditions keep Tavern preset intact');
     await settings.locator('[data-tab="generation"]').click();
     const beforeLatest = state.generations;
     await page.evaluate(async () => {

@@ -1,10 +1,10 @@
 import { DEFAULT_NAI_PARAMS, DEFAULT_PROMPT_ENTRIES } from './defaults.js';
-import { backendRoot, fetchJson } from './requests.js';
-import { cancelPendingGenerations, disposeMessageComics, generateLatestComic, restoreCachedComics } from './messages.js';
+import { getNaiToken, setNaiToken } from './novelai.js';
+import { cancelPendingGenerations, disposeMessageComics, generateLatestComic, latestComicStatus, restoreCachedComics } from './messages.js';
 import { readPresetStyles } from './style-import.js';
 
-import { BACKEND_DEFAULT, ensureSettings, getStContext, saveSettings, syncExtensionPrompts } from './settings.js';
-export { ensureSettings, getStContext, syncExtensionPrompts, clearExtensionPrompts } from './settings.js';
+import { ensureSettings, getStContext, PROMPT_TRIGGERS, saveSettings, syncExtensionPrompts } from './settings.js';
+export { ensureSettings, getStContext, syncExtensionPrompts, clearExtensionPrompts, setPromptGenerationType } from './settings.js';
 export { renderMessageComic, restoreCachedComics, cancelPendingGenerations, disposeMessageComics } from './messages.js';
 
 function clone(obj) { return JSON.parse(JSON.stringify(obj)); }
@@ -32,13 +32,14 @@ function buildSettingsBodyHtml(cfg, activeStyle, p) {
     return `
         <div data-qwqlang-settings>
         <nav class="nai-comic-tabs" aria-label="漫画台设置">
-            <button type="button" class="menu_button nai-tab-btn" data-tab="generation">漫画出图</button>
-            <button type="button" class="menu_button nai-tab-btn active" data-tab="style">画风与参数</button>
+            <button type="button" class="menu_button nai-tab-btn active" data-tab="generation">漫画出图</button>
+            <button type="button" class="menu_button nai-tab-btn" data-tab="style">画风与参数</button>
             <button type="button" class="menu_button nai-tab-btn" data-tab="prompts">生图提示词</button>
         </nav>
 
-        <div class="nai-tab-pane" data-pane="generation" style="display:none;">
+        <div class="nai-tab-pane" data-pane="generation">
             <h3 class="qwqlang-section-title">聊天漫画</h3>
+            <div class="qwqlang-comic-overview" id="nc_comic_overview"></div>
             <label class="checkbox_label">
                 <input type="checkbox" id="nc_enabled" ${cfg.enabled ? 'checked' : ''} />
                 <span>启用漫画插件</span>
@@ -60,17 +61,19 @@ function buildSettingsBodyHtml(cfg, activeStyle, p) {
                 <button type="button" class="menu_button" id="nc_stop_generation">停止出图</button>
             </div>
             <div id="nc_generation_status" class="nai-comic-status" role="status"></div>
-            <label>
-                <span>独立后端地址</span>
-                <input type="text" class="text_pole" id="nc_backend" value="${escapeHtml(cfg.backendUrl)}" />
-            </label>
-            <div class="nai-comic-btn-row">
-                <button type="button" class="menu_button" id="nc_check_btn">检测后端连接</button>
+            <div class="qwqlang-connection">
+                <h3 class="qwqlang-section-title">NovelAI 官方连接</h3>
+                <label for="nc_nai_token">NovelAI 密钥</label>
+                <input type="password" id="nc_nai_token" autocomplete="off" spellcheck="false" placeholder="填入 NovelAI 持久 API 密钥" />
+                <div class="nai-comic-btn-row">
+                    <button type="button" class="menu_button" id="nc_save_key">保存密钥</button>
+                    <button type="button" class="menu_button" id="nc_clear_key">清除密钥</button>
+                </div>
+                <div id="nc_status" class="nai-comic-status" role="status"></div>
             </div>
-            <div id="nc_status" class="nai-comic-status" role="status"></div>
         </div>
 
-        <div class="nai-tab-pane" data-pane="style">
+        <div class="nai-tab-pane" data-pane="style" style="display:none;">
             <h3 class="qwqlang-section-title">画风预设</h3>
             <label class="checkbox_label">
                 <input type="checkbox" id="nc_mono" ${activeStyle?.monochromeMode ? 'checked' : ''} />
@@ -97,6 +100,7 @@ function buildSettingsBodyHtml(cfg, activeStyle, p) {
             <div class="nai-comic-btn-row">
                 <input type="text" class="text_pole" id="nc_new_style_name" placeholder="新画风名称..." style="flex:1;" />
                 <button type="button" class="menu_button" id="nc_save_style_btn">另存为新画风</button>
+                <button type="button" class="menu_button" id="nc_rename_style_btn">重命名当前</button>
                 <button type="button" class="menu_button" id="nc_del_style_btn">删除当前</button>
             </div>
             <details id="nc_style_import">
@@ -189,7 +193,12 @@ function buildSettingsBodyHtml(cfg, activeStyle, p) {
                 </label>
                 <p>生图 1–8 和自定义条目存放在漫画台。开启后，启用的条目会随对话请求发送。同位置、深度和角色的条目按列表顺序发送。</p>
             </div>
+            <div class="qwqlang-prompt-toolbar">
+                <input type="search" id="nc_search_entries" aria-label="搜索提示词" placeholder="搜索名称或正文" />
+                <button type="button" class="menu_button" id="nc_collapse_entries">收起全部</button>
+            </div>
             <div id="nc_entries_list" class="nai-entries-list"></div>
+            <div id="nc_no_entries" class="nai-comic-status" hidden>没有匹配的提示词。</div>
             <div class="nai-comic-btn-row">
                 <button type="button" class="menu_button" id="nc_add_entry_btn">+ 新增提示词条目</button>
                 <button type="button" class="menu_button" id="nc_reset_entries_btn">补回缺失的生图 1–8</button>
@@ -207,13 +216,6 @@ function refreshSettingsRoot(root) {
     form.outerHTML = buildSettingsBodyHtml(cfg, cfg.styles[cfg.activeStyleId], getActiveStyleParams(cfg));
     bindSettingsEvents(root, getStContext(), cfg, () => refreshSettingsRoot(root));
     if (tab) root.querySelector(`.nai-tab-btn[data-tab="${tab}"]`)?.click();
-}
-
-function refreshSettingsPeers(origin) {
-    for (const id of ['nai-comic-studio-drawer', 'qwqlang-modal-overlay']) {
-        const peer = document.getElementById(id);
-        if (peer && peer !== origin) refreshSettingsRoot(peer);
-    }
 }
 
 function bindStyleImport(root, cfg, persist) {
@@ -280,6 +282,7 @@ function bindStyleImport(root, cfg, persist) {
 }
 
 let modalCleanup;
+let launcherListeners;
 
 export function closeFloatingModal() {
     modalCleanup?.();
@@ -337,135 +340,154 @@ export function openFloatingModal() {
     });
     overlay.querySelector('#qwqlang-modal-close')?.addEventListener('click', close);
     overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
     overlay.setAttribute('aria-label', 'qwqlang 漫画台控制台');
     overlay.tabIndex = -1;
     overlay.addEventListener('keydown', (event) => {
         if (event.key === 'Escape') { event.stopPropagation(); close(); }
+        if (event.key !== 'Tab') return;
+        const focusable = [...overlay.querySelectorAll('button, input, select, textarea, summary')]
+            .filter((element) => !element.disabled && element.getClientRects().length);
+        const first = focusable[0];
+        const last = focusable.at(-1);
+        if (event.shiftKey && (document.activeElement === first || document.activeElement === overlay)) {
+            event.preventDefault(); last?.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault(); first?.focus();
+        }
     });
     overlay.focus();
 
     bindSettingsEvents(overlay, ctx, cfg, () => refreshSettingsRoot(overlay));
+    overlay.querySelector(`.nai-tab-btn[data-tab="${cfg.launcher.tab}"]`)?.click();
+    document.addEventListener('qwqlang:comic-status', () => updateComicOverview(overlay), { signal: listeners.signal });
 }
 
-export function mountFloatingLauncher() {
-    if (!document.getElementById('qwqlang-fab')) {
-        const fab = document.createElement('button');
-        fab.id = 'qwqlang-fab';
-        fab.type = 'button';
-        fab.title = '打开 qwqlang 漫画台面板（可拖动）';
-        fab.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i><span>qwqlang</span>';
+function updateComicOverview(root) {
+    const { total, ready } = latestComicStatus(getStContext());
+    root.querySelector('#nc_comic_overview').textContent = total
+        ? `最新回复 · ${total} 页 · 已保存 ${ready} 页`
+        : '最新回复还没有漫画页。';
+}
 
-        let dragging = false;
-        let moved = false;
-        let startX = 0;
-        let startY = 0;
-        let origRight = 22;
-        let origBottom = 86;
+function updateLauncher(fab, cfg) {
+    const settings = cfg.launcher;
+    fab.hidden = !settings.visible;
+    fab.dataset.size = settings.size;
+    const min = 8;
+    const maxX = Math.max(min, window.innerWidth - fab.offsetWidth - min);
+    const maxY = Math.max(min, window.innerHeight - fab.offsetHeight - min);
+    fab.style.left = `${Math.round(min + (maxX - min) * settings.x)}px`;
+    fab.style.top = `${Math.round(min + (maxY - min) * settings.y)}px`;
+}
 
-        fab.addEventListener('pointerdown', (e) => {
-            if (e.button !== 0) return;
-            dragging = true;
-            moved = false;
-            startX = e.clientX;
-            startY = e.clientY;
-            origRight = parseFloat(fab.style.right || '22');
-            origBottom = parseFloat(fab.style.bottom || '86');
-            fab.setPointerCapture?.(e.pointerId);
-        });
-        fab.addEventListener('pointermove', (e) => {
-            if (!dragging) return;
-            const dx = startX - e.clientX;
-            const dy = startY - e.clientY;
-            if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
-            fab.style.right = `${Math.max(8, Math.min(window.innerWidth - 90, origRight + dx))}px`;
-            fab.style.bottom = `${Math.max(8, Math.min(window.innerHeight - 50, origBottom + dy))}px`;
-        });
-        fab.addEventListener('pointerup', () => {
-            dragging = false;
-        });
-        fab.addEventListener('pointercancel', () => { dragging = false; moved = true; });
-        fab.addEventListener('lostpointercapture', () => { dragging = false; });
-        fab.addEventListener('click', (event) => {
-            if (event.detail === 0 || !moved) openFloatingModal();
-            moved = false;
-        });
+export function unmountFloatingLauncher() {
+    launcherListeners?.abort();
+    document.getElementById('qwqlang-fab')?.remove();
+}
 
-        document.body.appendChild(fab);
+function mountFloatingLauncher(ctx, cfg) {
+    let fab = document.getElementById('qwqlang-fab');
+    if (fab) { updateLauncher(fab, cfg); return; }
+    fab = document.createElement('button');
+    fab.id = 'qwqlang-fab';
+    fab.type = 'button';
+    fab.setAttribute('aria-label', '打开 qwqlang 漫画台');
+    fab.title = 'qwqlang 漫画台 · 拖动移动';
+    fab.innerHTML = '<i class="fa-solid fa-book-open" aria-hidden="true"></i><span aria-hidden="true">Q</span>';
+    document.body.appendChild(fab);
+    updateLauncher(fab, cfg);
+
+    launcherListeners = new AbortController();
+    window.addEventListener('resize', () => updateLauncher(fab, cfg), { signal: launcherListeners.signal });
+    let pointer;
+    let moved = false;
+    fab.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 || pointer) return;
+        const rect = fab.getBoundingClientRect();
+        pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top };
+        moved = false;
+        fab.setPointerCapture?.(event.pointerId);
+    });
+    fab.addEventListener('pointermove', (event) => {
+        if (pointer?.id !== event.pointerId) return;
+        const dx = event.clientX - pointer.x;
+        const dy = event.clientY - pointer.y;
+        if (!moved && Math.hypot(dx, dy) < 7) return;
+        moved = true;
+        const clamp = (value) => Math.max(0, Math.min(1, value));
+        cfg.launcher.x = clamp((pointer.left + dx - 8) / Math.max(1, window.innerWidth - fab.offsetWidth - 16));
+        cfg.launcher.y = clamp((pointer.top + dy - 8) / Math.max(1, window.innerHeight - fab.offsetHeight - 16));
+        updateLauncher(fab, cfg);
+    });
+    function finishDrag(event) {
+        if (pointer?.id !== event.pointerId) return;
+        pointer = undefined;
+        if (moved) saveSettings(ctx);
     }
-
-    const menu = document.getElementById('extensionsMenu');
-    if (menu && !document.getElementById('qwqlang-wand-item')) {
-        const item = document.createElement('div');
-        item.id = 'qwqlang-wand-item';
-        item.className = 'list-group-item flex-container flexGap5 interactable';
-        item.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i><span>qwqlang 漫画台</span>';
-        item.addEventListener('click', () => {
-            openFloatingModal();
-        });
-        menu.appendChild(item);
-    }
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) fab.addEventListener(event, finishDrag);
+    fab.addEventListener('click', (event) => {
+        if (event.detail === 0 || !moved) openFloatingModal();
+        moved = false;
+    });
 }
 
 export function renderSettingsDrawer() {
-    mountFloatingLauncher();
-    const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-    if (!host) return;
-    document.getElementById('nai-comic-studio-drawer')?.remove();
-
     const ctx = getStContext();
     const cfg = ensureSettings(ctx);
-    const activeStyle = cfg.styles[cfg.activeStyleId] || Object.values(cfg.styles)[0];
-    const p = getActiveStyleParams(cfg);
+    mountFloatingLauncher(ctx, cfg);
+    const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (!host || document.getElementById('nai-comic-studio-drawer')) return;
 
     const drawer = document.createElement('div');
     drawer.id = 'nai-comic-studio-drawer';
     drawer.className = 'inline-drawer';
     drawer.innerHTML = `
-        <div class="qwqlang-drawer-toggle inline-drawer-header">
-            <b>qwqlang</b>
-            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-        </div>
+        <button type="button" class="qwqlang-drawer-toggle inline-drawer-header" aria-expanded="false">
+            <b>qwqlang 悬浮球</b><i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+        </button>
         <div class="inline-drawer-content nai-comic-drawer-body">
-            <button type="button" class="menu_button" id="qwqlang_open_modal_btn">弹出独立大面板 (同悬浮球)</button>
-            ${buildSettingsBodyHtml(cfg, activeStyle, p)}
+            <label class="checkbox_label"><input id="qwqlang_show_ball" type="checkbox" ${cfg.launcher.visible ? 'checked' : ''}>显示悬浮球</label>
+            <label>悬浮球大小 <select id="qwqlang_ball_size" class="text_pole">
+                <option value="small">小</option><option value="normal">标准</option><option value="large">大</option>
+            </select></label>
+            <div class="nai-comic-btn-row">
+                <button type="button" class="menu_button" id="qwqlang_reset_ball">重置位置</button>
+                <button type="button" class="menu_button" id="qwqlang_open_modal_btn">打开漫画台</button>
+            </div>
         </div>
     `;
-
     host.appendChild(drawer);
-
     const header = drawer.querySelector('.qwqlang-drawer-toggle');
     const content = drawer.querySelector('.inline-drawer-content');
-    const icon = drawer.querySelector('.inline-drawer-icon');
     content.style.display = 'none';
-    header.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const isHidden = content.style.display === 'none';
-        content.style.display = isHidden ? 'block' : 'none';
-        icon.classList.toggle('down', !isHidden);
-        icon.classList.toggle('up', isHidden);
+    header.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const opening = content.style.display === 'none';
+        content.style.display = opening ? 'flex' : 'none';
+        header.setAttribute('aria-expanded', String(opening));
     });
-    drawer.querySelector('#qwqlang_open_modal_btn')?.addEventListener('click', openFloatingModal);
-
-    bindSettingsEvents(drawer, ctx, cfg, () => {
-        renderSettingsDrawer();
-        const newDrawer = document.getElementById('nai-comic-studio-drawer');
-        const newContent = newDrawer?.querySelector('.inline-drawer-content');
-        const newIcon = newDrawer?.querySelector('.inline-drawer-icon');
-        if (newContent && newIcon) {
-            newContent.style.display = 'block';
-            newIcon.classList.remove('down');
-            newIcon.classList.add('up');
-        }
+    const save = () => { mountFloatingLauncher(ctx, cfg); saveSettings(ctx); };
+    const size = drawer.querySelector('#qwqlang_ball_size');
+    size.value = cfg.launcher.size;
+    size.addEventListener('change', () => { cfg.launcher.size = size.value; save(); });
+    drawer.querySelector('#qwqlang_show_ball').addEventListener('change', (event) => {
+        cfg.launcher.visible = event.target.checked;
+        save();
     });
+    drawer.querySelector('#qwqlang_reset_ball').addEventListener('click', () => {
+        Object.assign(cfg.launcher, { x: 1, y: 0.82 });
+        save();
+    });
+    drawer.querySelector('#qwqlang_open_modal_btn').addEventListener('click', openFloatingModal);
 }
 
 function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
     const drawer = rootEl;
     const persist = () => {
         saveSettings(ctx);
-        refreshSettingsPeers(drawer);
     };
+    updateComicOverview(drawer);
 
     // Tab switching
     const tabBtns = drawer.querySelectorAll('.nai-tab-btn');
@@ -473,7 +495,15 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
     tabBtns.forEach((btn) => {
         btn.addEventListener('click', () => {
             const target = btn.dataset.tab;
-            tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
+            if (cfg.launcher.tab !== target) {
+                cfg.launcher.tab = target;
+                persist();
+            }
+            if (target === 'generation') updateComicOverview(drawer);
+            tabBtns.forEach((button) => {
+                button.classList.toggle('active', button === btn);
+                button.setAttribute('aria-pressed', String(button === btn));
+            });
             tabPanes.forEach((p) => {
                 p.style.display = p.dataset.pane === target ? 'flex' : 'none';
             });
@@ -531,6 +561,14 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
     const styleSelect = drawer.querySelector('#nc_style_select');
     const stylePos = drawer.querySelector('#nc_style_pos');
     const styleNeg = drawer.querySelector('#nc_style_neg');
+    drawer.querySelector('#nc_rename_style_btn').addEventListener('click', () => {
+        const input = drawer.querySelector('#nc_new_style_name');
+        const name = input.value.trim();
+        if (!name) { input.focus(); return; }
+        cfg.styles[cfg.activeStyleId].name = name;
+        persist();
+        onRefresh();
+    });
 
     styleSelect.addEventListener('change', () => {
         cfg.activeStyleId = styleSelect.value;
@@ -638,23 +676,26 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
         persist();
     });
 
-    const backendEl = drawer.querySelector('#nc_backend');
-    backendEl.addEventListener('input', () => {
-        cfg.backendUrl = backendEl.value.trim() || BACKEND_DEFAULT;
-        persist();
-    });
-
-    drawer.querySelector('#nc_check_btn').addEventListener('click', async () => {
-        const statusEl = drawer.querySelector('#nc_status');
-        statusEl.textContent = '正在检测本地后端...';
+    const keyInput = drawer.querySelector('#nc_nai_token');
+    const keyStatus = drawer.querySelector('#nc_status');
+    const showKeyStatus = () => {
+        keyStatus.textContent = getNaiToken(cfg) ? '此浏览器已保存密钥 · 直连 NovelAI' : '保存密钥后即可出图。';
+    };
+    showKeyStatus();
+    drawer.querySelector('#nc_save_key').addEventListener('click', () => {
         try {
-            const data = await fetchJson(`${backendRoot(cfg.backendUrl)}/api/health`, {}, 8000);
-            statusEl.textContent = data.ok
-                ? `后端已连接（密钥状态: ${data.hasServerToken ? '已配置' : '未配置'}）`
-                : '后端返回异常';
-        } catch (e) {
-            statusEl.textContent = `连接失败，请确认本地后端已启动 (${e.message || e})`;
-        }
+            if (!keyInput.value.trim()) throw new Error('请先填入 NovelAI 密钥');
+            setNaiToken(cfg, keyInput.value);
+            keyInput.value = '';
+            showKeyStatus();
+        } catch (error) { keyStatus.textContent = error.message; }
+    });
+    drawer.querySelector('#nc_clear_key').addEventListener('click', () => {
+        try {
+            setNaiToken(cfg, '');
+            keyInput.value = '';
+            showKeyStatus();
+        } catch (error) { keyStatus.textContent = error.message; }
     });
 
     // Prompt entries rendering & binding
@@ -663,6 +704,22 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
         cfg.sendComicPromptEntries = injectCheck.checked;
         syncExtensionPrompts(ctx, cfg);
         persist();
+    });
+
+    const search = drawer.querySelector('#nc_search_entries');
+    function filterEntries() {
+        const query = search.value.trim().toLocaleLowerCase();
+        let visible = 0;
+        for (const item of drawer.querySelectorAll('.nai-entry-card')) {
+            const entry = cfg.promptEntries.find((candidate) => candidate.id === item.dataset.entryId);
+            item.hidden = !entry || !`${entry.name} ${entry.content}`.toLocaleLowerCase().includes(query);
+            if (!item.hidden) visible++;
+        }
+        drawer.querySelector('#nc_no_entries').hidden = visible > 0;
+    }
+    search.addEventListener('input', filterEntries);
+    drawer.querySelector('#nc_collapse_entries').addEventListener('click', () => {
+        for (const item of drawer.querySelectorAll('.nai-entry-card[open]')) item.open = false;
     });
 
     function renderEntriesList(focusId) {
@@ -677,7 +734,10 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
             item.innerHTML = `
                 <summary>
                     <input type="checkbox" class="nc-entry-enable" aria-label="启用此条目" ${entry.enabled ? 'checked' : ''} />
-                    <span class="nc-entry-title">${escapeHtml(entry.name)}</span>
+                    <span class="qwqlang-entry-title-row">
+                        <span class="nc-entry-title">${escapeHtml(entry.name)}</span>
+                        <span class="qwqlang-entry-meta">${['提示区', '深度 ' + (Number(entry.depth) || 0), '主提示前'][entry.position] ?? '对话内'} · ${['系统', '用户', '助手'][entry.role] ?? '系统'}</span>
+                    </span>
                 </summary>
                 <div class="nai-entry-body">
                     <label><span>名称</span><input type="text" class="text_pole nc-entry-name" value="${escapeHtml(entry.name)}" /></label>
@@ -700,10 +760,13 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
                             </select>
                         </label>
                     </div>
+                    <label><span>生效时机</span><select class="text_pole nc-entry-trigger">${Object.entries(PROMPT_TRIGGERS)
+                        .map(([id, label]) => `<option value="${id}" ${(entry.trigger ?? '') === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
                     <label><span>提示词内容</span><textarea class="text_pole nc-entry-content" rows="5">${escapeHtml(entry.content)}</textarea></label>
                     <div class="nai-comic-btn-row">
                         <button type="button" class="menu_button nc-entry-up" ${idx === 0 ? 'disabled' : ''}>上移</button>
                         <button type="button" class="menu_button nc-entry-down" ${idx === cfg.promptEntries.length - 1 ? 'disabled' : ''}>下移</button>
+                        <button type="button" class="menu_button nc-entry-copy">复制条目</button>
                         <button type="button" class="menu_button nc-entry-del">删除此条目</button>
                     </div>
                 </div>
@@ -728,12 +791,18 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
                 persist();
             });
             item.querySelector('.nc-entry-depth').addEventListener('change', (e) => {
-                entry.depth = Number(e.target.value);
+                entry.depth = Math.max(0, Math.min(100, Math.trunc(Number(e.target.value) || 0)));
+                e.target.value = entry.depth;
                 syncExtensionPrompts(ctx, cfg);
                 persist();
             });
             item.querySelector('.nc-entry-role').addEventListener('change', (e) => {
                 entry.role = Number(e.target.value);
+                syncExtensionPrompts(ctx, cfg);
+                persist();
+            });
+            item.querySelector('.nc-entry-trigger').addEventListener('change', (event) => {
+                entry.trigger = event.target.value;
                 syncExtensionPrompts(ctx, cfg);
                 persist();
             });
@@ -757,17 +826,25 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
                 persist();
                 renderEntriesList();
             });
+            item.querySelector('.nc-entry-copy').addEventListener('click', () => {
+                const copy = { ...entry, id: customEntryId(), name: `${entry.name}（副本）`, enabled: false };
+                cfg.promptEntries.splice(idx + 1, 0, copy);
+                search.value = '';
+                persist();
+                renderEntriesList(copy.id);
+            });
 
             listEl.appendChild(item);
             if (focusId === entry.id) item.querySelector('summary').focus();
         });
+        filterEntries();
     }
 
     renderEntriesList();
 
     drawer.querySelector('#nc_add_entry_btn').addEventListener('click', () => {
         const num = cfg.promptEntries.length + 1;
-        const id = `gen_custom_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+        const id = customEntryId();
         cfg.promptEntries.push({
             id,
             name: `自定义生图条目 ${num}`,
@@ -778,6 +855,7 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
             content: '',
         });
         syncExtensionPrompts(ctx, cfg);
+        search.value = '';
         persist();
         renderEntriesList(id);
     });
@@ -791,4 +869,8 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
         renderEntriesList();
         globalThis.toastr?.info(missing.length ? `已补回 ${missing.length} 个默认条目` : '八个默认条目已齐全', 'NAI 漫画台');
     });
+}
+
+function customEntryId() {
+    return `gen_custom_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 }

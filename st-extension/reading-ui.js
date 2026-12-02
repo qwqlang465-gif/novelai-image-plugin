@@ -16,7 +16,14 @@ export function appendRequestPreview(card, buildPayload, randomSeed) {
     details.append(summary);
     details.addEventListener('toggle', () => {
         if (!details.open || details.children.length > 1) return;
-        const payload = buildPayload();
+        let payload;
+        try { payload = buildPayload(); }
+        catch (error) {
+            const notice = document.createElement('p');
+            notice.textContent = error.message;
+            details.append(notice);
+            return;
+        }
         if (randomSeed) payload.parameters.seed = '随机（生成时决定）';
         const text = document.createElement('textarea');
         text.setAttribute('aria-label', 'NovelAI 请求参数');

@@ -85,6 +85,21 @@ test('plain image content is kept even without section markers', () => {
     assert.equal(parseXmlImageSegments('cat, forest').baseText, 'cat, forest');
 });
 
+test('comic requests collect base dialogue after all visual descriptions and rotate spreads', () => {
+    const inner = '@page\ndouble-page spread\n@panel P1\nforest\nText: 你好\n@panel P2\nclose-up\nText: 再见';
+    const request = buildNaiPayloadFromBlock({ isXml: true, inner }, { positive: 'ink' }, DEFAULT_NAI_PARAMS);
+    assert.equal(request.input, 'ink, double-page spread, forest, close-up\nText: 你好\n\n再见');
+    assert.deepEqual([request.parameters.width, request.parameters.height], [1216, 832]);
+});
+
+test('older comic JSON separates characters from the base caption', () => {
+    const inner = JSON.stringify({ format: 'nai5-comic', page: { base: 'forest' }, panels: [{ description: 'wide shot',
+        characters: [{ positive: 'red hair', negative: 'blue hair' }] }] });
+    const request = buildNaiPayloadFromBlock({ isXml: true, inner }, {}, DEFAULT_NAI_PARAMS);
+    assert.equal(request.input, 'forest, wide shot');
+    assert.equal(request.parameters.v4_prompt.caption.char_captions[0].char_caption, 'red hair');
+});
+
 test('an explicit empty negative style stays empty', () => {
     const payload = buildNaiPayloadFromBlock({ isXml: false, inner: 'cat' }, { positive: '', negative: '' }, DEFAULT_NAI_PARAMS, {});
     assert.equal(payload.parameters.negative_prompt, '');

@@ -25,7 +25,7 @@ function stripPatterns(input, patterns) {
 
 export function parseImageBlocksFromText(raw) {
     const blocks = [];
-    const regex = /<image>([\s\S]*?)<\/image>|\[img:\s*([\s\S]*?)\]/gi;
+    const regex = /<image\b[^>]*>([\s\S]*?)<\/image\s*>|\[img:\s*([\s\S]*?)\]/gi;
     let match;
     while ((match = regex.exec(raw)) !== null) {
         const inner = (match[1] || match[2] || '').trim();
@@ -43,18 +43,22 @@ export function parseImageBlocksFromText(raw) {
 export function parseXmlImageSegments(rawBlock) {
     const lines = rawBlock.split(/\r?\n/);
     let positionManual = false;
+    let positionAuto = false;
     let mode = 'base';
-    const baseLines = [];
+    const baseSections = [[]];
     const chars = [];
 
     for (const line of lines) {
         const trimmed = line.trim();
-        if (/^@position\s+manual\b/i.test(trimmed)) {
-            positionManual = true;
+        const position = /^@position\s+(manual|auto)\s*$/i.exec(trimmed);
+        if (position) {
+            positionManual = position[1].toLowerCase() === 'manual';
+            positionAuto = !positionManual;
             continue;
         }
         if (/^@(page|panel|non_character)\b/i.test(trimmed)) {
             mode = 'base';
+            baseSections.push([]);
             continue;
         }
         if (/^@character\b/i.test(trimmed)) {
@@ -75,14 +79,15 @@ export function parseXmlImageSegments(rawBlock) {
             }
             continue;
         }
-        if (mode === 'base') baseLines.push(line);
+        if (mode === 'base') baseSections.at(-1).push(line);
         else if (mode === 'char_pos' && chars.length > 0) chars[chars.length - 1].pos.push(line);
         else if (mode === 'char_neg' && chars.length > 0) chars[chars.length - 1].neg.push(line);
     }
 
     return {
         positionManual,
-        baseText: baseLines.join('\n').trim(),
+        positionAuto,
+        baseText: assembleBase(baseSections.map((lines) => lines.join('\n'))),
         characters: chars.map((c) => ({
             caption: c.pos.join('\n').trim(),
             negative: c.neg.join('\n').trim(),
@@ -91,9 +96,52 @@ export function parseXmlImageSegments(rawBlock) {
     };
 }
 
+function assembleBase(sections) {
+    const visual = [];
+    const speech = [];
+    for (const section of sections) {
+        if (typeof section !== 'string') continue;
+        const marker = /(?:^|\n)[ \t]*Text[ \t]*[:：][ \t]*/i.exec(section);
+        const description = (marker ? section.slice(0, marker.index) : section).trim().replace(/[,，]\s*$/, '');
+        if (description) visual.push(description);
+        const text = marker && section.slice(marker.index + marker[0].length).trim();
+        if (text) speech.push(text);
+    }
+    return visual.join(', ') + (speech.length ? `\nText: ${speech.join('\n\n')}` : '');
+}
+
+function parseComicBlock(text) {
+    if (!text.trimStart().startsWith('{')) return parseXmlImageSegments(text);
+    let data;
+    try { data = JSON.parse(text); }
+    catch { throw new Error('漫画提示词 JSON 无法读取'); }
+    if (data?.format !== 'nai5-comic' || !data.page) throw new Error('漫画提示词 JSON 缺少 nai5-comic 格式或页面描述');
+    const panels = Array.isArray(data.panels) ? data.panels : [];
+    if (Array.isArray(data.characters) && panels.some((panel) => Array.isArray(panel?.characters))) {
+        throw new Error('漫画提示词不能混用页面人物和画格人物');
+    }
+    const slots = Array.isArray(data.characters) ? data.characters : panels.flatMap((panel) => (
+        Array.isArray(panel?.characters) ? panel.characters : []
+    ));
+    return {
+        positionManual: data.position_mode === 'manual',
+        positionAuto: data.position_mode !== 'manual',
+        baseText: assembleBase([data.page.base ?? data.page.description, data.page.non_character,
+            ...panels.flatMap((panel) => [panel?.description ?? panel?.content, panel?.non_character])]),
+        characters: slots.map((slot) => {
+            const caption = typeof slot?.positive === 'string' ? slot.positive.trim() : '';
+            if (!caption) throw new Error('漫画人物槽位缺少正面提示词');
+            const { x, y } = slot.center ?? {};
+            const center = Number.isFinite(x) && Number.isFinite(y)
+                ? { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) } : undefined;
+            return { caption, negative: typeof slot.negative === 'string' ? slot.negative.trim() : '', center };
+        }),
+    };
+}
+
 export function buildNaiPayloadFromBlock(block, stylePreset, naiParams, options = {}) {
     const parsed = block.isXml
-        ? parseXmlImageSegments(block.inner)
+        ? parseComicBlock(block.inner)
         : { positionManual: false, baseText: block.inner, characters: [] };
 
     let posStyle = stylePreset?.positive || '';
@@ -121,29 +169,46 @@ export function buildNaiPayloadFromBlock(block, stylePreset, naiParams, options 
         baseParts.push(...parsed.characters.map((c) => c.caption).filter(Boolean));
         negStyle = [negStyle, ...parsed.characters.map((c) => c.negative)].filter(Boolean).join(', ');
     }
-    const baseCaption = baseParts.join(', ');
-    const useCoords = parsed.positionManual || parsed.characters.some((c) => c.center !== undefined);
+    const baseCaption = assembleBase(baseParts);
+    const useCoords = parsed.positionManual || (!parsed.positionAuto && parsed.characters.some((c) => c.center !== undefined));
     const seed = Number(naiParams.seed) >= 0
         ? Number(naiParams.seed)
-        : Math.floor(Math.random() * 2147483647);
+        : Math.floor(Math.random() * 4294967296);
+
+    let width = Number(naiParams.width || 832);
+    let height = Number(naiParams.height || 1216);
+    if (![width, height].every((dimension) => dimension >= 64 && dimension <= 2048 && dimension % 64 === 0)) {
+        throw new Error('宽和高须为 64–2048 之间的 64 倍数');
+    }
+    if (/見開き|double-page spread|2-page spread|wide spread/i.test(parsed.baseText) && width < height) [width, height] = [height, width];
+    const requestedSampler = naiParams.sampler || 'k_dpmpp_2m_sde';
+    const sampler = isMedium ? 'k_euler_ancestral'
+        : model.startsWith('nai-diffusion-5') && requestedSampler.startsWith('ddim') ? 'k_dpmpp_2m_sde' : requestedSampler;
 
     const parameters = {
         params_version: 3,
-        width: Number(naiParams.width) || 832,
-        height: Number(naiParams.height) || 1216,
+        width,
+        height,
         scale: naiParams.scale !== '' && Number.isFinite(Number(naiParams.scale)) ? Number(naiParams.scale) : 8,
         cfg_rescale: isMedium ? 0 : Number(naiParams.cfgRescale) || 0,
-        sampler: isMedium ? 'k_euler_ancestral' : naiParams.sampler || 'k_dpmpp_2m_sde',
+        sampler,
         noise_schedule: isMedium ? 'native' : naiParams.noiseSchedule || 'karras',
         steps: isMedium ? 14 : Number(naiParams.steps) || 28,
         n_samples: 1,
         ucPreset: isMedium ? 0 : Number(naiParams.ucPreset ?? 0),
         qualityToggle: naiParams.qualityToggle !== false,
         dynamic_thresholding: Boolean(naiParams.decrisper),
+        add_original_image: true,
+        legacy: false,
+        legacy_v3_extend: false,
         skip_cfg_above_sigma: naiParams.varietyBoost ? (isV4Plus ? 58 : 19) : null,
         seed,
         negative_prompt: negStyle,
     };
+    if (sampler === 'k_euler_ancestral') {
+        parameters.deliberate_euler_ancestral_bug = false;
+        parameters.prefer_brownian = true;
+    }
 
     if (isV4Plus) {
         parameters.v4_prompt = {
@@ -174,5 +239,6 @@ export function buildNaiPayloadFromBlock(block, stylePreset, naiParams, options 
         model,
         action: 'generate',
         parameters,
+        use_new_shared_trial: true,
     };
 }

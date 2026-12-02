@@ -1,11 +1,13 @@
 import { MODULE_ID } from './defaults.js';
 import { ensureSettings, getStContext } from './settings.js';
 import { buildNaiPayloadFromBlock, parseImageBlocksFromText } from './parser.js';
-import { backendRoot, fetchJson } from './requests.js';
+import { fetchJson } from './requests.js';
+import { generateNovelAiImage, getNaiToken, imageDataUrl } from './novelai.js';
 import { messageCacheKey, readImageCache, writeImageCache } from './cache.js';
 import { appendRequestPreview, closeComicViewer, openComicViewer } from './reading-ui.js';
 
 const jobs = new Map();
+const pendingImages = new WeakMap();
 let generationQueue = Promise.resolve();
 
 function promptFold(text, index) {
@@ -92,17 +94,11 @@ function imageId() {
 }
 
 async function storeInTavern(ctx, page, imageData, signal) {
-    let dataUrl = imageData;
+    let dataUrl = imageData || (page.url.startsWith('data:') ? page.url : '');
     if (!dataUrl) {
         const response = await fetch(page.url, { signal });
         if (!response.ok) throw new Error(`读取已生成图片失败 (${response.status})`);
-        const blob = await response.blob();
-        dataUrl = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = () => reject(new Error('读取图片失败'));
-            reader.readAsDataURL(blob);
-        });
+        dataUrl = await imageDataUrl(await response.blob());
     }
     const match = String(dataUrl).match(/^data:image\/(png|webp|jpe?g);base64,([\s\S]+)$/i);
     if (!match) throw new Error('后端图片格式不支持保存');
@@ -143,12 +139,26 @@ export function restoreCachedComics() {
     }
 }
 
-export async function generateLatestComic() {
-    const ctx = getStContext();
-    if (!ensureSettings(ctx).enabled) throw new Error('请先启用漫画插件');
+export function latestComicStatus(ctx) {
     const chat = ctx?.chat ?? [];
     const id = chat.findLastIndex((message) => message && !message.is_user && !message.is_system);
-    if (id < 0 || !parseImageBlocksFromText(chat[id].mes ?? '').length) {
+    if (id < 0) return { id, total: 0, ready: 0 };
+    const blocks = parseImageBlocksFromText(chat[id].mes ?? '');
+    const remaining = new Set((chat[id].extra?.[MODULE_ID]?.pages ?? []).filter((page) => page?.url));
+    let ready = 0;
+    for (const block of blocks) {
+        const found = [...remaining].find((page) => page.block === block.fullMatch);
+        if (found) { remaining.delete(found); ready++; }
+    }
+    return { id, total: blocks.length, ready };
+}
+
+export async function generateLatestComic() {
+    const ctx = getStContext();
+    const cfg = ensureSettings(ctx);
+    if (!cfg.enabled) throw new Error('请先启用漫画插件');
+    const { id, total } = latestComicStatus(ctx);
+    if (!total) {
         throw new Error('最新一条角色回复里没有漫画页');
     }
     if (!document.querySelector(`.mes[mesid="${id}"] .mes_text`)) throw new Error('请先打开最新一条角色回复');
@@ -167,7 +177,8 @@ export async function renderMessageComic(messageId, force = false, { allowGenera
     if (!msgEl) return;
     const rawText = message.mes || '';
     const prior = jobs.get(msgEl);
-    const canGenerate = allowGenerate && (force || cfg.autoGenerate);
+    const token = getNaiToken(cfg);
+    const canGenerate = allowGenerate && (force || (cfg.autoGenerate && Boolean(token)));
     if (prior?.source === rawText && prior.message === message && !prior.controller.signal.aborted) {
         if (!canGenerate || prior.canGenerate) return prior.promise;
     }
@@ -186,15 +197,19 @@ export async function renderMessageComic(messageId, force = false, { allowGenera
     const save = async () => {
         if (!isCurrent()) return;
         message.extra ??= {};
-        message.extra[MODULE_ID] = cache;
+        const chatCache = { ...cache, pages: cache.pages.map((page) => page?.url?.startsWith('data:') ? null : page) };
+        message.extra[MODULE_ID] = chatCache;
         const swipe = message.swipe_info?.[message.swipe_id ?? 0];
-        if (swipe) swipe.extra = { ...message.extra, [MODULE_ID]: JSON.parse(JSON.stringify(cache)) };
+        if (swipe) swipe.extra = { ...message.extra, [MODULE_ID]: JSON.parse(JSON.stringify(chatCache)) };
         // Tavern saveChatConditional can swallow disk errors. Keep an acknowledged
         // browser backup so a successful await can never be our only association.
-        await writeImageCache(cacheKey, cache);
+        let backupError;
+        try { await writeImageCache(cacheKey, cache); }
+        catch (error) { backupError = error; }
         if (!isCurrent()) return;
         if (typeof ctx.saveChat !== 'function') throw new Error('酒馆未提供聊天保存接口');
         await ctx.saveChat();
+        if (backupError) console.warn('[qwqlang] 浏览器图片备份未写入', backupError);
     };
 
     msgEl.querySelector('.nai-comic-strip')?.remove();
@@ -222,7 +237,7 @@ export async function renderMessageComic(messageId, force = false, { allowGenera
         catch (error) { console.warn('[qwqlang] 图片关联备份不可读:', error); }
         if (!isCurrent()) return;
         const saved = message.extra?.[MODULE_ID];
-        const candidates = [saved, backup].flatMap((record) => Array.isArray(record?.pages)
+        const candidates = [saved, backup, pendingImages.get(message)].flatMap((record) => Array.isArray(record?.pages)
             ? record.pages.map((page, index) => ({ page, index, source: record.source })) : []);
         candidates.sort((a, b) => Number(Boolean(b.page?.stored)) - Number(Boolean(a.page?.stored)));
         const used = new Set();
@@ -241,7 +256,7 @@ export async function renderMessageComic(messageId, force = false, { allowGenera
             container.appendChild(card);
             let page = cache.pages[i];
             const selected = pageIndex === null || pageIndex === i;
-            const shouldGenerate = allowGenerate && selected && (force || cfg.autoGenerate);
+            const shouldGenerate = canGenerate && selected;
             if (page?.url) {
                 showImage(card, page.url, i);
                 if (page.stored) continue;
@@ -250,7 +265,7 @@ export async function renderMessageComic(messageId, force = false, { allowGenera
                     continue;
                 }
             } else if (!shouldGenerate) {
-                card.textContent = `第 ${i + 1} 页 · ${cfg.autoGenerate ? '尚未生成' : '待手动生成'}`;
+                card.textContent = `第 ${i + 1} 页 · ${!token ? '请在漫画台保存密钥' : cfg.autoGenerate ? '尚未生成' : '待手动生成'}`;
                 if (cfg.autoGenerate) actionButton(card, '生成未完成页', () => renderMessageComic(id, true));
                 else actionButton(card, '生成此页', () => renderMessageComic(id, true, { pageIndex: i }));
                 appendRequestPreview(card, () => buildPayload(i), Number(style.naiParams.seed) < 0);
@@ -262,26 +277,25 @@ export async function renderMessageComic(messageId, force = false, { allowGenera
                     const payload = buildPayload(i);
                     const run = generationQueue.catch(() => {}).then(async () => {
                         if (!isCurrent()) throw new DOMException('已取消', 'AbortError');
-                        return fetchJson(`${backendRoot(cfg.backendUrl)}/api/nai/generate`, {
-                            method: 'POST', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ payload }), signal,
-                        });
+                        return generateNovelAiImage(payload, token, signal);
                     });
                     generationQueue = run.then(() => {}, () => {});
-                    const data = await run;
+                    const dataUrl = await run;
                     if (!isCurrent()) break;
-                    if (!data.imageUrl) throw new Error('后端未返回图片地址');
-                    page = { url: new URL(data.imageUrl, `${backendRoot(cfg.backendUrl)}/`).href, stored: false, block: blocks[i].fullMatch };
+                    page = { url: dataUrl, stored: false, block: blocks[i].fullMatch };
                     cache.pages[i] = page;
-                    // Record the backend copy before attempting the second, Tavern copy.
-                    await save();
+                    pendingImages.set(message, cache);
+                    // Keep the paid result recoverable if the Tavern upload fails.
+                    await writeImageCache(cacheKey, cache).catch(() => {});
+                    if (!isCurrent()) break;
                     showImage(card, page.url, i);
-                    await storeInTavern(ctx, page, data.imageData, signal);
+                    await storeInTavern(ctx, page, dataUrl, signal);
                 } else if (!page.stored) {
                     await storeInTavern(ctx, page, undefined, signal);
                 }
                 if (!isCurrent()) break;
                 await save();
+                document.dispatchEvent(new Event('qwqlang:comic-status'));
                 showImage(card, page.url, i);
             } catch (error) {
                 if (!isCurrent()) break;

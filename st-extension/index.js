@@ -1,6 +1,6 @@
 /* qwqlang SillyTavern extension, loaded as an ES module. */
 const LOAD_FLAG = '__naiComicStudioBooted';
-const VERSION = '0.4.2';
+const VERSION = '0.5.0';
 const panelUrl = new URL(`./panel.js?v=${VERSION}`, import.meta.url).href;
 let panelModule;
 let enabled = true;
@@ -22,6 +22,7 @@ function subscribe(ctx, type, listener) {
 }
 
 function render(id, allowGenerate = false) {
+    document.dispatchEvent(new Event('qwqlang:comic-status'));
     void panelModule.renderMessageComic(id, false, { allowGenerate }).catch((error) => {
         console.error('[qwqlang] 消息渲染失败:', error);
     });
@@ -39,6 +40,7 @@ async function boot() {
             const cfg = panelModule.ensureSettings(ctx);
             panelModule.renderSettingsDrawer();
             panelModule.syncExtensionPrompts(ctx, cfg);
+            subscribe(ctx, 'GENERATION_AFTER_COMMANDS', (type) => panelModule.setPromptGenerationType(context(), type));
             subscribe(ctx, 'MESSAGE_RECEIVED', (id, type) => {
                 if (type !== 'first_message') receivedMessages.add(Number(id));
             });
@@ -47,16 +49,18 @@ async function boot() {
                 render(id, generate);
             });
             subscribe(ctx, 'GENERATION_ENDED', () => {
+                panelModule.setPromptGenerationType(context());
                 for (const id of receivedMessages) render(id, true);
                 receivedMessages.clear();
             });
+            subscribe(ctx, 'GENERATION_STOPPED', () => panelModule.setPromptGenerationType(context()));
             for (const type of ['MESSAGE_UPDATED', 'MESSAGE_SWIPED']) {
                 subscribe(ctx, type, (id) => render(id));
             }
             subscribe(ctx, 'CHAT_CHANGED', () => {
                 receivedMessages.clear();
                 panelModule.cancelPendingGenerations();
-                panelModule.syncExtensionPrompts(context(), panelModule.ensureSettings(context()));
+                panelModule.setPromptGenerationType(context());
                 panelModule.restoreCachedComics();
             });
             subscribe(ctx, 'MORE_MESSAGES_LOADED', () => panelModule.restoreCachedComics());
@@ -98,6 +102,7 @@ export function onDisable() {
     globalThis[LOAD_FLAG] = false;
     panelModule?.disposeMessageComics();
     panelModule?.closeFloatingModal();
+    panelModule?.unmountFloatingLauncher();
     const ctx = context();
     if (panelModule && ctx) panelModule.clearExtensionPrompts(ctx);
     for (const id of ['nai-comic-studio-drawer', 'qwqlang-fab', 'qwqlang-wand-item', 'qwqlang-modal-overlay']) {

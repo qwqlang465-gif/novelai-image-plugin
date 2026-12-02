@@ -1,11 +1,3 @@
-export function backendRoot(value) {
-    const url = new URL(String(value).trim());
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-        throw new Error('后端地址应为 http(s) 地址，不包含密钥、查询参数或锚点');
-    }
-    return url.href.replace(/\/+$/, '');
-}
-
 export async function fetchJson(url, options = {}, timeoutMs = 180000) {
     const controller = new AbortController();
     const abort = () => controller.abort(options.signal.reason);

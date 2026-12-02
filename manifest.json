@@ -6,7 +6,7 @@
   "js": "st-extension/index.js",
   "css": "st-extension/style.css",
   "author": "qwqlang465-gif",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "homePage": "https://github.com/qwqlang465-gif/novelai-image-plugin",
   "auto_update": true,
   "minimum_client_version": "1.12.0",

@@ -1,7 +1,11 @@
 import { DEFAULT_NAI_PARAMS, DEFAULT_PROMPT_ENTRIES, DEFAULT_STYLE_PRESETS, MODULE_ID } from './defaults.js';
 
-export const BACKEND_DEFAULT = 'http://127.0.0.1:3210';
 const usedPromptKeys = new Set();
+export const PROMPT_TRIGGERS = {
+    '': '所有对话生成', normal: '正常回复', continue: '续写',
+    regenerate: '重新生成', swipe: '切换回复', impersonate: '代写用户',
+};
+let generationType;
 
 function clone(obj) {
     return JSON.parse(JSON.stringify(obj));
@@ -35,7 +39,13 @@ export function ensureSettings(ctx) {
     if (typeof cfg.monochromeMode !== 'boolean') cfg.monochromeMode = false;
     if (typeof cfg.stripAntiComicNegative !== 'boolean') cfg.stripAntiComicNegative = true;
     if (typeof cfg.sendComicPromptEntries !== 'boolean') cfg.sendComicPromptEntries = false;
-    if (!cfg.backendUrl) cfg.backendUrl = BACKEND_DEFAULT;
+    const launcher = cfg.launcher;
+    if (!launcher || typeof launcher !== 'object' || Array.isArray(launcher)) cfg.launcher = {};
+    cfg.launcher.visible = cfg.launcher.visible !== false;
+    if (!['small', 'normal', 'large'].includes(cfg.launcher.size)) cfg.launcher.size = 'normal';
+    if (!Number.isFinite(cfg.launcher.x)) cfg.launcher.x = 1;
+    if (!Number.isFinite(cfg.launcher.y)) cfg.launcher.y = 0.82;
+    if (!['generation', 'style', 'prompts'].includes(cfg.launcher.tab)) cfg.launcher.tab = 'generation';
     if (!cfg.activeStyleId) cfg.activeStyleId = 'pokemon-doujin';
     if (!cfg.styles || typeof cfg.styles !== 'object' || Array.isArray(cfg.styles)) {
         cfg.styles = clone(DEFAULT_STYLE_PRESETS);
@@ -73,6 +83,7 @@ export function syncExtensionPrompts(ctx, cfg) {
     if (cfg.enabled && cfg.sendComicPromptEntries) {
         for (const entry of cfg.promptEntries) {
             if (!entry?.enabled || typeof entry.content !== 'string' || !entry.content.trim()) continue;
+            if (entry.trigger && entry.trigger !== generationType) continue;
             const position = Number(entry.position ?? 1);
             const depth = Number(entry.depth ?? 0);
             const role = Number(entry.role ?? 0);
@@ -93,8 +104,14 @@ export function syncExtensionPrompts(ctx, cfg) {
     }
 }
 
+export function setPromptGenerationType(ctx, type) {
+    generationType = type;
+    if (ctx) syncExtensionPrompts(ctx, ensureSettings(ctx));
+}
+
 export function clearExtensionPrompts(ctx) {
     if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
     for (const key of usedPromptKeys) ctx.setExtensionPrompt(key, '', 1, 0, false, 0);
     usedPromptKeys.clear();
+    generationType = undefined;
 }
