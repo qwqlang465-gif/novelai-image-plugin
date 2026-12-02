@@ -80,6 +80,9 @@ function shutdown() {
         panelModule.clearExtensionPrompts(ctx, cfg);
     }
     document.getElementById('nai-comic-studio-drawer')?.remove();
+    document.getElementById('qwqlang-fab')?.remove();
+    document.getElementById('qwqlang-wand-item')?.remove();
+    document.getElementById('qwqlang-modal-overlay')?.remove();
 }
 
 globalThis.__naiComicOnEnable = () => {
