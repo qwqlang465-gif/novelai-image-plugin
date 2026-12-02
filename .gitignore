@@ -7,3 +7,5 @@ data
 .DS_Store
 
 tsconfig.tsbuildinfo
+artifacts/
+.planning/

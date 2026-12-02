@@ -6,7 +6,12 @@
   "js": "index.js",
   "css": "style.css",
   "author": "qwqlang465-gif",
-  "version": "0.1.0",
+  "version": "0.4.2",
   "auto_update": false,
-  "minimum_client_version": "1.12.0"
+  "minimum_client_version": "1.12.0",
+  "hooks": {
+    "enable": "onEnable",
+    "disable": "onDisable",
+    "delete": "onDelete"
+  }
 }

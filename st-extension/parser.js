@@ -43,7 +43,7 @@ export function parseImageBlocksFromText(raw) {
 export function parseXmlImageSegments(rawBlock) {
     const lines = rawBlock.split(/\r?\n/);
     let positionManual = false;
-    let mode = 'none';
+    let mode = 'base';
     const baseLines = [];
     const chars = [];
 
@@ -63,11 +63,11 @@ export function parseXmlImageSegments(rawBlock) {
             continue;
         }
         if (/^@negative\b/i.test(trimmed)) {
-            if (chars.length > 0) mode = 'char_neg';
+            if (mode === 'char_pos' || mode === 'char_neg') mode = 'char_neg';
             continue;
         }
-        const cm = trimmed.match(/^@center\s*([\d.]+)\s*,\s*([\d.]+)/i);
-        if (cm && chars.length > 0) {
+        const cm = trimmed.match(/^@center\s*([+-]?(?:\d*\.)?\d+)\s*,\s*([+-]?(?:\d*\.)?\d+)\s*$/i);
+        if (cm && (mode === 'char_pos' || mode === 'char_neg')) {
             const x = Math.min(1, Math.max(0, Number(cm[1])));
             const y = Math.min(1, Math.max(0, Number(cm[2])));
             if (!Number.isNaN(x) && !Number.isNaN(y)) {
@@ -91,13 +91,13 @@ export function parseXmlImageSegments(rawBlock) {
     };
 }
 
-export function buildNaiPayloadFromBlock(block, stylePreset, naiParams, options) {
+export function buildNaiPayloadFromBlock(block, stylePreset, naiParams, options = {}) {
     const parsed = block.isXml
         ? parseXmlImageSegments(block.inner)
         : { positionManual: false, baseText: block.inner, characters: [] };
 
     let posStyle = stylePreset?.positive || '';
-    let negStyle = stylePreset?.negative || 'lowres, bad anatomy';
+    let negStyle = stylePreset?.negative ?? 'lowres, bad anatomy';
 
     if (options.monochromeMode) {
         posStyle = stripPatterns(posStyle, MONOCHROME_POS_STRIP);
@@ -113,9 +113,15 @@ export function buildNaiPayloadFromBlock(block, stylePreset, naiParams, options)
         parsed.baseText,
     ].filter(Boolean);
 
-    const baseCaption = baseParts.join(', ');
     const model = naiParams.model || 'nai-diffusion-5-full';
+    const isMedium = model === 'nai-diffusion-5-full-medium';
+    if (isMedium) negStyle = '';
     const isV4Plus = model.startsWith('nai-diffusion-4') || model.startsWith('nai-diffusion-5');
+    if (!isV4Plus) {
+        baseParts.push(...parsed.characters.map((c) => c.caption).filter(Boolean));
+        negStyle = [negStyle, ...parsed.characters.map((c) => c.negative)].filter(Boolean).join(', ');
+    }
+    const baseCaption = baseParts.join(', ');
     const useCoords = parsed.positionManual || parsed.characters.some((c) => c.center !== undefined);
     const seed = Number(naiParams.seed) >= 0
         ? Number(naiParams.seed)
@@ -125,13 +131,13 @@ export function buildNaiPayloadFromBlock(block, stylePreset, naiParams, options)
         params_version: 3,
         width: Number(naiParams.width) || 832,
         height: Number(naiParams.height) || 1216,
-        scale: Number(naiParams.scale) || 8,
-        cfg_rescale: Number(naiParams.cfgRescale) || 0,
-        sampler: naiParams.sampler || 'k_dpmpp_2m_sde',
-        noise_schedule: naiParams.noiseSchedule || 'karras',
-        steps: Number(naiParams.steps) || 28,
+        scale: naiParams.scale !== '' && Number.isFinite(Number(naiParams.scale)) ? Number(naiParams.scale) : 8,
+        cfg_rescale: isMedium ? 0 : Number(naiParams.cfgRescale) || 0,
+        sampler: isMedium ? 'k_euler_ancestral' : naiParams.sampler || 'k_dpmpp_2m_sde',
+        noise_schedule: isMedium ? 'native' : naiParams.noiseSchedule || 'karras',
+        steps: isMedium ? 14 : Number(naiParams.steps) || 28,
         n_samples: 1,
-        ucPreset: Number(naiParams.ucPreset ?? 0),
+        ucPreset: isMedium ? 0 : Number(naiParams.ucPreset ?? 0),
         qualityToggle: naiParams.qualityToggle !== false,
         dynamic_thresholding: Boolean(naiParams.decrisper),
         skip_cfg_above_sigma: naiParams.varietyBoost ? (isV4Plus ? 58 : 19) : null,
@@ -155,7 +161,7 @@ export function buildNaiPayloadFromBlock(block, stylePreset, naiParams, options)
             caption: {
                 base_caption: negStyle,
                 char_captions: parsed.characters.map((c) => ({
-                    char_caption: c.negative,
+                    char_caption: isMedium ? '' : c.negative,
                     centers: [c.center || { x: 0.5, y: 0.5 }],
                 })),
             },

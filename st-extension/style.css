@@ -31,7 +31,11 @@
 .nai-comic-tabs {
   display: flex;
   gap: 6px;
+  flex-wrap: wrap;
 }
+
+#nc_style_import > summary { cursor: pointer; }
+#nc_style_candidates { display: grid; gap: 4px; margin-block: 6px; }
 
 .nai-tab-btn.active {
   background: var(--SmartThemeQuoteColor, #3b66f5);
@@ -46,13 +50,13 @@
 
 .nai-comic-grid2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
 .nai-comic-grid3 {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -152,15 +156,16 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
+  box-sizing: border-box;
 }
 
 #qwqlang-modal-box {
-  width: min(640px, 95vw);
-  max-height: 86vh;
-  background: #171a21;
-  color: #e6e8ef;
-  border: 1px solid #303746;
-  border-radius: 10px;
+  width: min(720px, 100%);
+  max-height: 100%;
+  background: #181c24;
+  color: #ebedf3;
+  border: 1px solid #383d51;
+  border-radius: 16px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -171,14 +176,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
-  background: #1e232d;
-  border-bottom: 1px solid #2d3444;
+  padding: 14px 20px;
+  background: #23283a;
+  border-bottom: 1px solid #383d51;
 }
 
 #qwqlang-modal-body {
   overflow-y: auto;
-  padding: 12px 14px;
+  overscroll-behavior: contain;
+  padding: 16px 20px 20px;
 }
 
 .qwqlang-drawer-toggle {
@@ -186,4 +192,148 @@
   align-items: center;
   justify-content: space-between;
   cursor: pointer;
+}
+
+[data-qwqlang-settings] :is(input, select, textarea, label) { min-width: 0; max-width: 100%; }
+[data-qwqlang-settings] :is(select, textarea, input:not([type="checkbox"])) { width: 100%; box-sizing: border-box; }
+[data-qwqlang-settings] .nai-tab-pane > label:not(.checkbox_label) { display: flex; flex-direction: column; gap: 4px; }
+.nai-comic-original[hidden] { display: none !important; }
+
+.qwqlang-panel-heading { display: grid; gap: 2px; }
+.qwqlang-panel-heading strong { font-size: 19px; line-height: 1.2; }
+.qwqlang-panel-heading span { color: #b4bdd3; font-size: 12px; }
+#qwqlang-modal-close {
+  color: #ebedf3;
+  background: #303548;
+  border: 1px solid #4c536f;
+  border-radius: 8px;
+  min-height: 36px;
+  padding: 6px 12px;
+}
+[data-qwqlang-settings] .nai-comic-tabs {
+  margin-bottom: 14px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #10131b;
+}
+[data-qwqlang-settings] .nai-tab-btn {
+  flex: 1 1 28%;
+  min-height: 40px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #b4bdd3;
+  background: transparent;
+  white-space: nowrap;
+}
+[data-qwqlang-settings] .nai-tab-btn.active {
+  color: #f3efff;
+  background: #393254;
+  border-color: #65568b;
+}
+[data-qwqlang-settings] .nai-tab-pane { gap: 11px; }
+[data-qwqlang-settings] .qwqlang-section-title {
+  margin: 2px 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+[data-qwqlang-settings] hr { border: 0; border-top: 1px solid #383d51; width: 100%; margin: 3px 0; }
+[data-qwqlang-settings] :is(input:not([type="checkbox"]), select, textarea) {
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid #414961;
+  border-radius: 7px;
+  background: #121620;
+  color: #ebedf3;
+  color-scheme: dark;
+}
+[data-qwqlang-settings] :is(textarea, select, input, button, summary):focus-visible {
+  outline: 2px solid #b5a1f6;
+  outline-offset: 2px;
+}
+[data-qwqlang-settings] label.checkbox_label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 27px;
+}
+[data-qwqlang-settings] input[type="checkbox"] { accent-color: #a992ec; }
+[data-qwqlang-settings] .nai-comic-btn-row .menu_button {
+  margin: 0;
+  min-height: 36px;
+  padding: 6px 11px;
+  border: 1px solid #4c536a;
+  border-radius: 8px;
+  color: #ebedf3;
+  background: #272d3d;
+}
+[data-qwqlang-settings] :is(#nc_generate_latest, #nc_add_entry_btn) {
+  border-color: #78669f;
+  background: #4a3b6b;
+}
+[data-qwqlang-settings] .menu_button:disabled { opacity: .55; }
+.qwqlang-prompt-control { border: 1px solid #53476b; border-radius: 10px; background: #252037; padding: 10px 12px; }
+.qwqlang-prompt-control p { color: #c7c0d8; font-size: 12px; line-height: 1.55; margin: 4px 0 0; }
+[data-qwqlang-settings] .nai-entry-card { padding: 8px 10px; background: #1d2330; border-color: #373f53; }
+[data-qwqlang-settings] .nai-entry-card summary { min-height: 30px; line-height: 1.45; font-size: 13px; }
+[data-qwqlang-settings] .nai-entry-card[open] { border-color: #6d5a90; }
+[data-qwqlang-settings] .nai-entry-body label { display: grid; gap: 4px; }
+#nc_style_import { border: 1px solid #373f53; border-radius: 8px; padding: 8px 10px; }
+#nc_style_import > summary { margin-bottom: 4px; }
+@media (max-width: 480px) {
+  #qwqlang-modal-overlay { padding: 8px; }
+  #qwqlang-modal-header { padding: 12px 14px; }
+  #qwqlang-modal-body { padding: 12px; }
+  [data-qwqlang-settings] .nai-comic-tabs { gap: 3px; }
+  [data-qwqlang-settings] .nai-tab-btn { padding-inline: 4px; font-size: 12px; }
+}
+
+.qwqlang-request-preview { margin-top: 8px; }
+.qwqlang-request-preview summary { cursor: pointer; }
+.qwqlang-request-preview textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-block: 6px;
+  font-family: monospace;
+}
+.qwqlang-request-preview [role="status"] { margin-inline-start: 8px; }
+
+.qwqlang-image-zoom {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.qwqlang-comic-viewer {
+  width: min(94vw, 900px);
+  max-height: 92dvh;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid #303746;
+  border-radius: 10px;
+  background: #171a21;
+  color: #e6e8ef;
+  overscroll-behavior: contain;
+}
+.qwqlang-comic-viewer::backdrop { background: rgb(0 0 0 / 82%); }
+.qwqlang-comic-viewer img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: 76dvh;
+  margin-inline: auto;
+  object-fit: contain;
+}
+.qwqlang-viewer-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
 }

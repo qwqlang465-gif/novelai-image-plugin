@@ -1,7 +1,7 @@
 {
   "name": "nai-comic-studio",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.4.2",
   "type": "module",
   "description": "NAI (NovelAI) Comic & Manga Generation Studio / Plugin Skeleton",
   "scripts": {
@@ -10,7 +10,9 @@
     "dev:client": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json",
+    "test": "node --import tsx --test test/*.test.mjs test/*.test.ts",
+    "test:browser": "node test/browser-smoke.mjs"
   },
   "dependencies": {
     "express": "^5.3.0",

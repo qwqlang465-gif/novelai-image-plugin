@@ -96,14 +96,16 @@ export function App() {
 
   const handleSaveWorkspace = async () => {
     try {
-      await fetch('/api/storage', {
+      const response = await fetch('/api/storage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project, worldInfo }),
       });
+      const result = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
+      if (!response.ok || !result?.ok) throw new Error(result?.error || `保存失败 (${response.status})`);
       setImportNotice('已保存到本地后端 data/workspace.json');
-    } catch {
-      setImportNotice('保存失败，请确认本地后端已启动');
+    } catch (error) {
+      setImportNotice(error instanceof Error ? error.message : '保存失败，请确认本地后端已启动');
     }
   };
 
@@ -191,7 +193,7 @@ export function App() {
 
   const handleBatchGenerate = async () => {
     const segments = parseMangaStoryOutput(rawBatchText, project.director.outputMode);
-    if (segments.length === 0) {
+    if (!segments.some((segment) => segment.kind === 'image')) {
       setGenError('未检测到 <image>...</image> 漫画块');
       return;
     }

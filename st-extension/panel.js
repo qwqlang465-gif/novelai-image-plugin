@@ -1,184 +1,14 @@
-import {
-    DEFAULT_NAI_PARAMS,
-    DEFAULT_PROMPT_ENTRIES,
-    DEFAULT_STYLE_PRESETS,
-    MODULE_ID,
-} from './defaults.js';
-import { buildNaiPayloadFromBlock, parseImageBlocksFromText } from './parser.js';
+import { DEFAULT_NAI_PARAMS, DEFAULT_PROMPT_ENTRIES } from './defaults.js';
+import { backendRoot, fetchJson } from './requests.js';
+import { cancelPendingGenerations, disposeMessageComics, generateLatestComic, restoreCachedComics } from './messages.js';
+import { readPresetStyles } from './style-import.js';
 
-const BACKEND_DEFAULT = 'http://127.0.0.1:3210';
+import { BACKEND_DEFAULT, ensureSettings, getStContext, saveSettings, syncExtensionPrompts } from './settings.js';
+export { ensureSettings, getStContext, syncExtensionPrompts, clearExtensionPrompts } from './settings.js';
+export { renderMessageComic, restoreCachedComics, cancelPendingGenerations, disposeMessageComics } from './messages.js';
 
-function clone(obj) {
-    return JSON.parse(JSON.stringify(obj));
-}
-
-export function getStContext() {
-    try {
-        const st = globalThis.SillyTavern;
-        if (st && typeof st.getContext === 'function') return st.getContext();
-    } catch (_e) {
-        /* ignore */
-    }
-    return null;
-}
-
-export function ensureSettings(ctx) {
-    const store = (ctx && (ctx.extensionSettings || ctx.extension_settings)) || globalThis.extension_settings || {};
-    if (!store[MODULE_ID] || typeof store[MODULE_ID] !== 'object') {
-        store[MODULE_ID] = {};
-    }
-    const cfg = store[MODULE_ID];
-    if (typeof cfg.enabled !== 'boolean') cfg.enabled = true;
-    if (typeof cfg.pureComicMode !== 'boolean') cfg.pureComicMode = false;
-    if (typeof cfg.foldRawTags !== 'boolean') cfg.foldRawTags = true;
-    if (typeof cfg.monochromeMode !== 'boolean') cfg.monochromeMode = false;
-    if (typeof cfg.stripAntiComicNegative !== 'boolean') cfg.stripAntiComicNegative = true;
-    if (typeof cfg.injectPromptsEnabled !== 'boolean') cfg.injectPromptsEnabled = true;
-    if (!cfg.backendUrl) cfg.backendUrl = BACKEND_DEFAULT;
-    if (!cfg.activeStyleId) cfg.activeStyleId = 'pokemon-doujin';
-    if (!cfg.styles || typeof cfg.styles !== 'object') {
-        cfg.styles = clone(DEFAULT_STYLE_PRESETS);
-    }
-    if (!cfg.naiParams || typeof cfg.naiParams !== 'object') {
-        cfg.naiParams = clone(DEFAULT_NAI_PARAMS);
-    }
-    for (const style of Object.values(cfg.styles)) {
-        if (!style.naiParams || typeof style.naiParams !== 'object') {
-            style.naiParams = clone(cfg.naiParams);
-        }
-    }
-    if (!Array.isArray(cfg.promptEntries) || cfg.promptEntries.length === 0) {
-        cfg.promptEntries = clone(DEFAULT_PROMPT_ENTRIES);
-    }
-    return cfg;
-}
-
-function getActiveStyleParams(cfg) {
-    const activeStyle = cfg.styles[cfg.activeStyleId] || Object.values(cfg.styles)[0];
-    if (activeStyle && !activeStyle.naiParams) {
-        activeStyle.naiParams = clone(cfg.naiParams || DEFAULT_NAI_PARAMS);
-    }
-    return activeStyle?.naiParams || cfg.naiParams;
-}
-
-function saveSettings(ctx) {
-    try {
-        ctx?.saveSettingsDebounced?.();
-    } catch (_e) {
-        /* ignore */
-    }
-}
-
-export function syncExtensionPrompts(ctx, cfg) {
-    if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
-    for (const entry of cfg.promptEntries) {
-        const key = `nai_comic_${entry.id}`;
-        const active = Boolean(cfg.injectPromptsEnabled && entry.enabled);
-        const value = active ? (entry.content || '') : '';
-        ctx.setExtensionPrompt(
-            key,
-            value,
-            Number(entry.position ?? 1),
-            Number(entry.depth ?? 0),
-            false,
-            Number(entry.role ?? 0),
-        );
-    }
-}
-
-export function clearExtensionPrompts(ctx, cfg) {
-    if (!ctx || typeof ctx.setExtensionPrompt !== 'function' || !cfg?.promptEntries) return;
-    for (const entry of cfg.promptEntries) {
-        ctx.setExtensionPrompt(`nai_comic_${entry.id}`, '', 1, 0, false, 0);
-    }
-}
-
-function foldRawTagsInElement(msgEl, blocks) {
-    // 1. Fold actual <image> DOM elements if browser/marked parsed them as tags
-    const imageNodes = Array.from(msgEl.querySelectorAll('image'));
-    imageNodes.forEach((node, idx) => {
-        const details = document.createElement('details');
-        details.className = 'nai-comic-prompt-fold';
-        const safeText = (node.textContent || '').replace(/</g, '&lt;');
-        details.innerHTML = `<summary>展开第 ${idx + 1} 页生图提示词</summary><pre>${safeText}</pre>`;
-        node.replaceWith(details);
-    });
-
-    // 2. Fold escaped &lt;image&gt;...&lt;/image&gt; or [img: ...] in HTML
-    let html = msgEl.innerHTML;
-    let foldIdx = imageNodes.length;
-    html = html.replace(/&lt;image&gt;([\s\S]*?)&lt;\/image&gt;|\[img:\s*([\s\S]*?)\]/gi, (_m, xmlBody, imgBody) => {
-        foldIdx += 1;
-        const raw = (xmlBody || imgBody || '').replace(/<br\s*\/?>/gi, '\n').trim();
-        const safeText = raw.replace(/</g, '&lt;');
-        return `<details class="nai-comic-prompt-fold"><summary>展开第 ${foldIdx} 页生图提示词</summary><pre>${safeText}</pre></details>`;
-    });
-    if (foldIdx > imageNodes.length) {
-        msgEl.innerHTML = html;
-    }
-}
-
-export async function renderMessageComic(messageId, force = false) {
-    const ctx = getStContext();
-    const cfg = ensureSettings(ctx);
-    if (!force && !cfg.enabled) return;
-
-    const msgEl = document.querySelector(`.mes[mesid="${messageId}"] .mes_text`);
-    if (!msgEl) return;
-    if (!force && msgEl.dataset.naiComicDone === '1') return;
-
-    const rawText = (ctx?.chat?.[messageId]?.mes) || msgEl.textContent || '';
-    const blocks = parseImageBlocksFromText(rawText);
-    if (blocks.length === 0) {
-        if (force) globalThis.toastr?.info('当前楼层未检测到 <image> 或 [img:] 标记', 'NAI 漫画台');
-        return;
-    }
-
-    msgEl.dataset.naiComicDone = '1';
-    const existing = msgEl.querySelector('.nai-comic-strip');
-    if (existing) existing.remove();
-
-    if (cfg.pureComicMode) {
-        msgEl.innerHTML = '';
-    } else if (cfg.foldRawTags) {
-        foldRawTagsInElement(msgEl, blocks);
-    }
-
-    const container = document.createElement('div');
-    container.className = 'nai-comic-strip';
-    msgEl.appendChild(container);
-
-    const activeStyle = cfg.styles[cfg.activeStyleId] || cfg.styles['pokemon-doujin'];
-
-    for (let i = 0; i < blocks.length; i++) {
-        const card = document.createElement('div');
-        card.className = 'nai-comic-card';
-        card.textContent = `正在调用本地后端生成第 ${i + 1} / ${blocks.length} 页漫画...`;
-        container.appendChild(card);
-
-        try {
-            const styleParams = activeStyle?.naiParams || cfg.naiParams;
-            const payload = buildNaiPayloadFromBlock(blocks[i], activeStyle, styleParams, {
-                monochromeMode: cfg.monochromeMode,
-                stripAntiComicNegative: cfg.stripAntiComicNegative,
-            });
-            const res = await fetch(`${cfg.backendUrl}/api/nai/generate`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ payload }),
-            });
-            const data = await res.json();
-            if (!res.ok || !data.imageUrl) throw new Error(data.error || '生成失败');
-            const img = document.createElement('img');
-            img.src = `${cfg.backendUrl}${data.imageUrl}`;
-            img.alt = `Manga Page ${i + 1}`;
-            card.textContent = '';
-            card.appendChild(img);
-        } catch (err) {
-            card.textContent = `第 ${i + 1} 页出图失败: ${err.message || err}`;
-        }
-    }
-}
+function clone(obj) { return JSON.parse(JSON.stringify(obj)); }
+function getActiveStyleParams(cfg) { return cfg.styles[cfg.activeStyleId].naiParams; }
 
 export function attachFloorButton() {
     // Floor button disabled per user preference
@@ -193,20 +23,29 @@ function escapeHtml(str) {
 }
 
 function buildSettingsBodyHtml(cfg, activeStyle, p) {
+    const isMedium = p.model === 'nai-diffusion-5-full-medium';
+    if (isMedium) p = { ...p, sampler: 'k_euler_ancestral', noiseSchedule: 'native', steps: 14, cfgRescale: 0, ucPreset: 0 };
     const styleOptions = Object.values(cfg.styles)
         .map((s) => `<option value="${escapeHtml(s.id)}" ${s.id === cfg.activeStyleId ? 'selected' : ''}>${escapeHtml(s.name)}</option>`)
         .join('');
 
     return `
-        <div class="nai-comic-tabs">
+        <div data-qwqlang-settings>
+        <nav class="nai-comic-tabs" aria-label="漫画台设置">
+            <button type="button" class="menu_button nai-tab-btn" data-tab="generation">漫画出图</button>
             <button type="button" class="menu_button nai-tab-btn active" data-tab="style">画风与参数</button>
-            <button type="button" class="menu_button nai-tab-btn" data-tab="prompts">生图提示词条目 (${cfg.promptEntries.length})</button>
-        </div>
+            <button type="button" class="menu_button nai-tab-btn" data-tab="prompts">生图提示词</button>
+        </nav>
 
-        <div class="nai-tab-pane" data-pane="style">
+        <div class="nai-tab-pane" data-pane="generation" style="display:none;">
+            <h3 class="qwqlang-section-title">聊天漫画</h3>
             <label class="checkbox_label">
                 <input type="checkbox" id="nc_enabled" ${cfg.enabled ? 'checked' : ''} />
-                <span>启用消息自动生图（拦截 &lt;image&gt; 与 [img:]）</span>
+                <span>启用漫画插件</span>
+            </label>
+            <label class="checkbox_label">
+                <input type="checkbox" id="nc_auto_generate" ${cfg.autoGenerate ? 'checked' : ''} />
+                <span>收到新回复后自动生图</span>
             </label>
             <label class="checkbox_label">
                 <input type="checkbox" id="nc_pure" ${cfg.pureComicMode ? 'checked' : ''} />
@@ -216,13 +55,30 @@ function buildSettingsBodyHtml(cfg, activeStyle, p) {
                 <input type="checkbox" id="nc_fold" ${cfg.foldRawTags ? 'checked' : ''} />
                 <span>自动折叠聊天框里的 &lt;image&gt; / [img:] 原文</span>
             </label>
+            <div class="nai-comic-btn-row">
+                <button type="button" class="menu_button" id="nc_generate_latest">补画最新回复</button>
+                <button type="button" class="menu_button" id="nc_stop_generation">停止出图</button>
+            </div>
+            <div id="nc_generation_status" class="nai-comic-status" role="status"></div>
+            <label>
+                <span>独立后端地址</span>
+                <input type="text" class="text_pole" id="nc_backend" value="${escapeHtml(cfg.backendUrl)}" />
+            </label>
+            <div class="nai-comic-btn-row">
+                <button type="button" class="menu_button" id="nc_check_btn">检测后端连接</button>
+            </div>
+            <div id="nc_status" class="nai-comic-status" role="status"></div>
+        </div>
+
+        <div class="nai-tab-pane" data-pane="style">
+            <h3 class="qwqlang-section-title">画风预设</h3>
             <label class="checkbox_label">
-                <input type="checkbox" id="nc_mono" ${cfg.monochromeMode ? 'checked' : ''} />
-                <span>黑白网点脱色模式</span>
+                <input type="checkbox" id="nc_mono" ${activeStyle?.monochromeMode ? 'checked' : ''} />
+                <span>当前画风使用黑白网点</span>
             </label>
             <label class="checkbox_label">
-                <input type="checkbox" id="nc_strip_neg" ${cfg.stripAntiComicNegative ? 'checked' : ''} />
-                <span>整页漫画自动剔除防分镜/防文字负面词</span>
+                <input type="checkbox" id="nc_strip_neg" ${activeStyle?.stripAntiComicNegative ? 'checked' : ''} />
+                <span>当前画风移除抑制分镜和文字的负面词</span>
             </label>
 
             <hr />
@@ -243,9 +99,17 @@ function buildSettingsBodyHtml(cfg, activeStyle, p) {
                 <button type="button" class="menu_button" id="nc_save_style_btn">另存为新画风</button>
                 <button type="button" class="menu_button" id="nc_del_style_btn">删除当前</button>
             </div>
+            <details id="nc_style_import">
+                <summary>从酒馆预设导入画风</summary>
+                <label><span>预设 JSON 文件</span><input type="file" id="nc_style_file" accept=".json,application/json" /></label>
+                <div id="nc_style_candidates"></div>
+                <button type="button" class="menu_button" id="nc_import_styles" disabled>导入所选画风</button>
+                <div class="nai-comic-status" id="nc_style_import_status" role="status"></div>
+            </details>
 
             <hr />
-            <div style="font-size:12px;color:#93c5fd;">当前画风绑定的 NAI 官方参数（切换画风时自动切换）：</div>
+            <h3 class="qwqlang-section-title">当前画风的 NovelAI 参数</h3>
+            ${isMedium ? '<div class="nai-comic-status">Medium 固定使用 14 步、Euler Ancestral、Heavy UC；自定义负面词与 CFG 修正不生效。原画风参数会保留，切回其他模型后恢复。</div>' : ''}
             <div class="nai-comic-grid2">
                 <label>
                     <span>模型</span>
@@ -315,34 +179,115 @@ function buildSettingsBodyHtml(cfg, activeStyle, p) {
                 </div>
             </div>
 
-            <label>
-                <span>独立后端地址</span>
-                <input type="text" class="text_pole" id="nc_backend" value="${escapeHtml(cfg.backendUrl)}" />
-            </label>
-            <div class="nai-comic-btn-row">
-                <button type="button" class="menu_button" id="nc_check_btn">检测后端连接</button>
-            </div>
-            <div id="nc_status" class="nai-comic-status"></div>
         </div>
 
         <div class="nai-tab-pane" data-pane="prompts" style="display:none;">
-            <label class="checkbox_label">
-                <input type="checkbox" id="nc_inject_enabled" ${cfg.injectPromptsEnabled ? 'checked' : ''} />
-                <span>向酒馆对话请求自动注入以下生图提示词条目</span>
-            </label>
+            <div class="qwqlang-prompt-control">
+                <label class="checkbox_label">
+                    <input type="checkbox" id="nc_inject_enabled" ${cfg.sendComicPromptEntries ? 'checked' : ''} />
+                    <strong>对话使用插件提示词</strong>
+                </label>
+                <p>生图 1–8 和自定义条目存放在漫画台。开启后，启用的条目会随对话请求发送。同位置、深度和角色的条目按列表顺序发送。</p>
+            </div>
             <div id="nc_entries_list" class="nai-entries-list"></div>
             <div class="nai-comic-btn-row">
                 <button type="button" class="menu_button" id="nc_add_entry_btn">+ 新增提示词条目</button>
-                <button type="button" class="menu_button" id="nc_reset_entries_btn">恢复默认生图 1~8</button>
+                <button type="button" class="menu_button" id="nc_reset_entries_btn">补回缺失的生图 1–8</button>
             </div>
+        </div>
         </div>
     `;
 }
 
+function refreshSettingsRoot(root) {
+    const form = root.querySelector('[data-qwqlang-settings]');
+    if (!form) return;
+    const tab = form.querySelector('.nai-tab-btn.active')?.dataset.tab;
+    const cfg = ensureSettings(getStContext());
+    form.outerHTML = buildSettingsBodyHtml(cfg, cfg.styles[cfg.activeStyleId], getActiveStyleParams(cfg));
+    bindSettingsEvents(root, getStContext(), cfg, () => refreshSettingsRoot(root));
+    if (tab) root.querySelector(`.nai-tab-btn[data-tab="${tab}"]`)?.click();
+}
+
+function refreshSettingsPeers(origin) {
+    for (const id of ['nai-comic-studio-drawer', 'qwqlang-modal-overlay']) {
+        const peer = document.getElementById(id);
+        if (peer && peer !== origin) refreshSettingsRoot(peer);
+    }
+}
+
+function bindStyleImport(root, cfg, persist) {
+    const input = root.querySelector('#nc_style_file');
+    const list = root.querySelector('#nc_style_candidates');
+    const submit = root.querySelector('#nc_import_styles');
+    const status = root.querySelector('#nc_style_import_status');
+    const styleSelect = root.querySelector('#nc_style_select');
+    let selection = [];
+    let readSequence = 0;
+
+    input.addEventListener('change', async () => {
+        const sequence = ++readSequence;
+        const file = input.files[0];
+        list.replaceChildren();
+        selection = [];
+        status.textContent = '';
+        submit.disabled = true;
+        if (!file) return;
+        try {
+            if (file.size > 8 * 1024 * 1024) throw new Error('请选择小于 8 MB 的预设 JSON');
+            const options = readPresetStyles(JSON.parse(await file.text()));
+            if (sequence !== readSequence || !input.isConnected) return;
+            if (!options.length) throw new Error('预设中没有以「画风-」或「画师串-」命名的条目');
+            selection = options.map((style) => {
+                const label = document.createElement('label');
+                label.className = 'checkbox_label';
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.addEventListener('change', () => {
+                    submit.disabled = !selection.some((entry) => entry.checkbox.checked);
+                });
+                label.append(checkbox, document.createTextNode(style.name));
+                list.append(label);
+                return { style, checkbox };
+            });
+            status.textContent = '勾选要加入画风列表的条目。';
+        } catch (error) {
+            if (sequence === readSequence) status.textContent = error.message;
+        }
+    });
+
+    submit.addEventListener('click', () => {
+        const chosen = selection.filter(({ checkbox }) => checkbox.checked);
+        const knownNames = new Set(Object.values(cfg.styles).map(({ name }) => name));
+        let count = 0;
+        for (const { style, checkbox } of chosen) {
+            checkbox.checked = false;
+            if (knownNames.has(style.name)) continue;
+            const id = `import-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+            cfg.styles[id] = {
+                ...style, id, naiParams: clone(DEFAULT_NAI_PARAMS),
+                monochromeMode: false, stripAntiComicNegative: false,
+            };
+            styleSelect.add(new Option(style.name, id));
+            knownNames.add(style.name);
+            count++;
+        }
+        submit.disabled = true;
+        if (count) persist();
+        const skipped = chosen.length - count;
+        status.textContent = `已导入 ${count} 套${skipped ? `，跳过 ${skipped} 套同名画风` : ''}。`;
+    });
+}
+
+let modalCleanup;
+
+export function closeFloatingModal() {
+    modalCleanup?.();
+}
+
 export function openFloatingModal() {
-    let overlay = document.getElementById('qwqlang-modal-overlay');
-    if (overlay) {
-        overlay.remove();
+    if (modalCleanup) {
+        closeFloatingModal();
         return;
     }
 
@@ -351,12 +296,12 @@ export function openFloatingModal() {
     const activeStyle = cfg.styles[cfg.activeStyleId] || Object.values(cfg.styles)[0];
     const p = getActiveStyleParams(cfg);
 
-    overlay = document.createElement('div');
+    const overlay = document.createElement('div');
     overlay.id = 'qwqlang-modal-overlay';
     overlay.innerHTML = `
         <div id="qwqlang-modal-box">
             <div id="qwqlang-modal-header">
-                <strong>qwqlang · NAI 漫画台控制台</strong>
+                <div class="qwqlang-panel-heading"><strong>漫画台</strong><span>qwqlang · NovelAI</span></div>
                 <button type="button" class="menu_button" id="qwqlang-modal-close">关闭</button>
             </div>
             <div id="qwqlang-modal-body" class="nai-comic-drawer-body">
@@ -366,15 +311,40 @@ export function openFloatingModal() {
     `;
     document.body.appendChild(overlay);
 
-    overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) overlay.remove();
-    });
-    overlay.querySelector('#qwqlang-modal-close')?.addEventListener('click', () => overlay.remove());
-
-    bindSettingsEvents(overlay, ctx, cfg, () => {
+    const viewport = window.visualViewport;
+    const listeners = new AbortController();
+    const opener = document.activeElement;
+    const fitViewport = () => {
+        if (!viewport) return;
+        overlay.style.top = `${viewport.offsetTop}px`;
+        overlay.style.left = `${viewport.offsetLeft}px`;
+        overlay.style.width = `${viewport.width}px`;
+        overlay.style.height = `${viewport.height}px`;
+    };
+    const close = () => {
+        listeners.abort();
         overlay.remove();
-        openFloatingModal();
+        modalCleanup = undefined;
+        if (opener?.isConnected) opener.focus();
+    };
+    modalCleanup = close;
+    fitViewport();
+    for (const type of ['resize', 'scroll']) {
+        viewport?.addEventListener(type, fitViewport, { signal: listeners.signal });
+    }
+    overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) close();
     });
+    overlay.querySelector('#qwqlang-modal-close')?.addEventListener('click', close);
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-label', 'qwqlang 漫画台控制台');
+    overlay.tabIndex = -1;
+    overlay.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') { event.stopPropagation(); close(); }
+    });
+    overlay.focus();
+
+    bindSettingsEvents(overlay, ctx, cfg, () => refreshSettingsRoot(overlay));
 }
 
 export function mountFloatingLauncher() {
@@ -393,6 +363,7 @@ export function mountFloatingLauncher() {
         let origBottom = 86;
 
         fab.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
             dragging = true;
             moved = false;
             startX = e.clientX;
@@ -411,7 +382,12 @@ export function mountFloatingLauncher() {
         });
         fab.addEventListener('pointerup', () => {
             dragging = false;
-            if (!moved) openFloatingModal();
+        });
+        fab.addEventListener('pointercancel', () => { dragging = false; moved = true; });
+        fab.addEventListener('lostpointercapture', () => { dragging = false; });
+        fab.addEventListener('click', (event) => {
+            if (event.detail === 0 || !moved) openFloatingModal();
+            moved = false;
         });
 
         document.body.appendChild(fab);
@@ -486,6 +462,10 @@ export function renderSettingsDrawer() {
 
 function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
     const drawer = rootEl;
+    const persist = () => {
+        saveSettings(ctx);
+        refreshSettingsPeers(drawer);
+    };
 
     // Tab switching
     const tabBtns = drawer.querySelectorAll('.nai-tab-btn');
@@ -505,14 +485,48 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
         const el = drawer.querySelector(id);
         el?.addEventListener('change', () => {
             cfg[key] = Boolean(el.checked);
-            saveSettings(ctx);
+            if (key === 'enabled') {
+                syncExtensionPrompts(ctx, cfg);
+                if (cfg.enabled) restoreCachedComics();
+                else disposeMessageComics();
+            }
+            if (key === 'pureComicMode') {
+                for (const original of document.querySelectorAll('.nai-comic-original')) original.hidden = cfg.pureComicMode;
+            }
+            persist();
         });
     };
     bindCheck('#nc_enabled', 'enabled');
+    bindCheck('#nc_auto_generate', 'autoGenerate');
     bindCheck('#nc_pure', 'pureComicMode');
     bindCheck('#nc_fold', 'foldRawTags');
-    bindCheck('#nc_mono', 'monochromeMode');
-    bindCheck('#nc_strip_neg', 'stripAntiComicNegative');
+    for (const [id, key] of [['nc_mono', 'monochromeMode'], ['nc_strip_neg', 'stripAntiComicNegative']]) {
+        const field = drawer.querySelector(`#${id}`);
+        field.addEventListener('change', () => {
+            cfg.styles[cfg.activeStyleId][key] = field.checked;
+            persist();
+        });
+    }
+
+    const latest = drawer.querySelector('#nc_generate_latest');
+    const generationStatus = drawer.querySelector('#nc_generation_status');
+    latest.addEventListener('click', async () => {
+        latest.disabled = true;
+        generationStatus.textContent = '正在处理最新回复的缺页…';
+        try {
+            await generateLatestComic();
+            if (generationStatus.textContent !== '已停止出图') generationStatus.textContent = '处理结束，结果见聊天中的漫画页。';
+        } catch (error) {
+            generationStatus.textContent = error.message;
+        } finally {
+            latest.disabled = false;
+        }
+    });
+    drawer.querySelector('#nc_stop_generation').addEventListener('click', () => {
+        cancelPendingGenerations();
+        restoreCachedComics();
+        generationStatus.textContent = '已停止出图';
+    });
 
     const styleSelect = drawer.querySelector('#nc_style_select');
     const stylePos = drawer.querySelector('#nc_style_pos');
@@ -520,19 +534,19 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
 
     styleSelect.addEventListener('change', () => {
         cfg.activeStyleId = styleSelect.value;
-        saveSettings(ctx);
+        persist();
         onRefresh();
     });
     stylePos.addEventListener('input', () => {
         if (cfg.styles[cfg.activeStyleId]) {
             cfg.styles[cfg.activeStyleId].positive = stylePos.value;
-            saveSettings(ctx);
+            persist();
         }
     });
     styleNeg.addEventListener('input', () => {
         if (cfg.styles[cfg.activeStyleId]) {
             cfg.styles[cfg.activeStyleId].negative = styleNeg.value;
-            saveSettings(ctx);
+            persist();
         }
     });
 
@@ -549,12 +563,16 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
             name,
             positive: stylePos.value,
             negative: styleNeg.value,
+            monochromeMode: cfg.styles[cfg.activeStyleId].monochromeMode,
+            stripAntiComicNegative: cfg.styles[cfg.activeStyleId].stripAntiComicNegative,
             naiParams: clone(getActiveStyleParams(cfg)),
         };
         cfg.activeStyleId = newId;
-        saveSettings(ctx);
+        persist();
         onRefresh();
     });
+
+    bindStyleImport(drawer, cfg, persist);
 
     drawer.querySelector('#nc_del_style_btn').addEventListener('click', () => {
         const keys = Object.keys(cfg.styles);
@@ -564,7 +582,7 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
         }
         delete cfg.styles[cfg.activeStyleId];
         cfg.activeStyleId = Object.keys(cfg.styles)[0];
-        saveSettings(ctx);
+        persist();
         onRefresh();
     });
 
@@ -573,7 +591,8 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
         el?.addEventListener('change', () => {
             const targetParams = getActiveStyleParams(cfg);
             targetParams[key] = isNum ? Number(el.value) : el.value;
-            saveSettings(ctx);
+            persist();
+            if (key === 'model') onRefresh();
         });
     };
     const bindParamCheck = (id, key) => {
@@ -581,7 +600,7 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
         el?.addEventListener('change', () => {
             const targetParams = getActiveStyleParams(cfg);
             targetParams[key] = Boolean(el.checked);
-            saveSettings(ctx);
+            persist();
         });
     };
     bindParam('#nc_model', 'model');
@@ -597,6 +616,11 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
     bindParamCheck('#nc_variety', 'varietyBoost');
     bindParamCheck('#nc_decrisper', 'decrisper');
     bindParamCheck('#nc_quality_toggle', 'qualityToggle');
+    if (getActiveStyleParams(cfg).model === 'nai-diffusion-5-full-medium') {
+        for (const id of ['nc_steps', 'nc_sampler', 'nc_schedule', 'nc_cfg_rescale', 'nc_uc_preset', 'nc_style_neg']) {
+            drawer.querySelector(`#${id}`).disabled = true;
+        }
+    }
 
     const sizePresetEl = drawer.querySelector('#nc_size_preset');
     const widthEl = drawer.querySelector('#nc_width');
@@ -611,21 +635,20 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
         else if (preset === 'large-portrait') { targetParams.width = 1024; targetParams.height = 1536; }
         widthEl.value = targetParams.width;
         heightEl.value = targetParams.height;
-        saveSettings(ctx);
+        persist();
     });
 
     const backendEl = drawer.querySelector('#nc_backend');
     backendEl.addEventListener('input', () => {
         cfg.backendUrl = backendEl.value.trim() || BACKEND_DEFAULT;
-        saveSettings(ctx);
+        persist();
     });
 
     drawer.querySelector('#nc_check_btn').addEventListener('click', async () => {
         const statusEl = drawer.querySelector('#nc_status');
         statusEl.textContent = '正在检测本地后端...';
         try {
-            const res = await fetch(`${cfg.backendUrl}/api/health`);
-            const data = await res.json();
+            const data = await fetchJson(`${backendRoot(cfg.backendUrl)}/api/health`, {}, 8000);
             statusEl.textContent = data.ok
                 ? `后端已连接（密钥状态: ${data.hasServerToken ? '已配置' : '未配置'}）`
                 : '后端返回异常';
@@ -637,20 +660,23 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
     // Prompt entries rendering & binding
     const injectCheck = drawer.querySelector('#nc_inject_enabled');
     injectCheck.addEventListener('change', () => {
-        cfg.injectPromptsEnabled = Boolean(injectCheck.checked);
+        cfg.sendComicPromptEntries = injectCheck.checked;
         syncExtensionPrompts(ctx, cfg);
-        saveSettings(ctx);
+        persist();
     });
 
-    function renderEntriesList() {
+    function renderEntriesList(focusId) {
         const listEl = drawer.querySelector('#nc_entries_list');
+        const openIds = new Set([...listEl.querySelectorAll('details[open]')].map((item) => item.dataset.entryId));
         listEl.innerHTML = '';
         cfg.promptEntries.forEach((entry, idx) => {
             const item = document.createElement('details');
             item.className = 'nai-entry-card';
+            item.dataset.entryId = entry.id;
+            item.open = openIds.has(entry.id) || focusId === entry.id;
             item.innerHTML = `
                 <summary>
-                    <input type="checkbox" class="nc-entry-enable" ${entry.enabled ? 'checked' : ''} />
+                    <input type="checkbox" class="nc-entry-enable" aria-label="启用此条目" ${entry.enabled ? 'checked' : ''} />
                     <span class="nc-entry-title">${escapeHtml(entry.name)}</span>
                 </summary>
                 <div class="nai-entry-body">
@@ -661,7 +687,7 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
                             <select class="text_pole nc-entry-pos">
                                 <option value="1" ${Number(entry.position) === 1 ? 'selected' : ''}>对话内深度</option>
                                 <option value="2" ${Number(entry.position) === 2 ? 'selected' : ''}>主提示前</option>
-                                <option value="0" ${Number(entry.position) === 0 ? 'selected' : ''}>主提示后</option>
+                                <option value="0" ${Number(entry.position) === 0 ? 'selected' : ''}>提示区</option>
                             </select>
                         </label>
                         <label><span>深度</span><input type="number" class="text_pole nc-entry-depth" value="${Number(entry.depth ?? 0)}" /></label>
@@ -675,7 +701,11 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
                         </label>
                     </div>
                     <label><span>提示词内容</span><textarea class="text_pole nc-entry-content" rows="5">${escapeHtml(entry.content)}</textarea></label>
-                    <button type="button" class="menu_button nc-entry-del">删除此条目</button>
+                    <div class="nai-comic-btn-row">
+                        <button type="button" class="menu_button nc-entry-up" ${idx === 0 ? 'disabled' : ''}>上移</button>
+                        <button type="button" class="menu_button nc-entry-down" ${idx === cfg.promptEntries.length - 1 ? 'disabled' : ''}>下移</button>
+                        <button type="button" class="menu_button nc-entry-del">删除此条目</button>
+                    </div>
                 </div>
             `;
 
@@ -684,43 +714,52 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
             enableBox.addEventListener('change', () => {
                 entry.enabled = Boolean(enableBox.checked);
                 syncExtensionPrompts(ctx, cfg);
-                saveSettings(ctx);
+                persist();
             });
 
             item.querySelector('.nc-entry-name').addEventListener('input', (e) => {
                 entry.name = e.target.value;
                 item.querySelector('.nc-entry-title').textContent = entry.name;
-                saveSettings(ctx);
+                persist();
             });
             item.querySelector('.nc-entry-pos').addEventListener('change', (e) => {
                 entry.position = Number(e.target.value);
                 syncExtensionPrompts(ctx, cfg);
-                saveSettings(ctx);
+                persist();
             });
             item.querySelector('.nc-entry-depth').addEventListener('change', (e) => {
                 entry.depth = Number(e.target.value);
                 syncExtensionPrompts(ctx, cfg);
-                saveSettings(ctx);
+                persist();
             });
             item.querySelector('.nc-entry-role').addEventListener('change', (e) => {
                 entry.role = Number(e.target.value);
                 syncExtensionPrompts(ctx, cfg);
-                saveSettings(ctx);
+                persist();
             });
             item.querySelector('.nc-entry-content').addEventListener('input', (e) => {
                 entry.content = e.target.value;
                 syncExtensionPrompts(ctx, cfg);
-                saveSettings(ctx);
+                persist();
             });
+            for (const [control, delta] of [['.nc-entry-up', -1], ['.nc-entry-down', 1]]) {
+                item.querySelector(control).addEventListener('click', () => {
+                    cfg.promptEntries.splice(idx, 1);
+                    cfg.promptEntries.splice(idx + delta, 0, entry);
+                    syncExtensionPrompts(ctx, cfg);
+                    persist();
+                    renderEntriesList(entry.id);
+                });
+            }
             item.querySelector('.nc-entry-del').addEventListener('click', () => {
-                clearExtensionPrompts(ctx, { promptEntries: [entry] });
                 cfg.promptEntries.splice(idx, 1);
                 syncExtensionPrompts(ctx, cfg);
-                saveSettings(ctx);
+                persist();
                 renderEntriesList();
             });
 
             listEl.appendChild(item);
+            if (focusId === entry.id) item.querySelector('summary').focus();
         });
     }
 
@@ -728,9 +767,10 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
 
     drawer.querySelector('#nc_add_entry_btn').addEventListener('click', () => {
         const num = cfg.promptEntries.length + 1;
+        const id = `gen_custom_${Date.now()}_${Math.random().toString(36).slice(2)}`;
         cfg.promptEntries.push({
-            id: `gen_custom_${Date.now()}`,
-            name: `生图 ${num} | 自定义条目`,
+            id,
+            name: `自定义生图条目 ${num}`,
             enabled: true,
             position: 1,
             depth: 0,
@@ -738,16 +778,17 @@ function bindSettingsEvents(rootEl, ctx, cfg, onRefresh) {
             content: '',
         });
         syncExtensionPrompts(ctx, cfg);
-        saveSettings(ctx);
-        renderEntriesList();
+        persist();
+        renderEntriesList(id);
     });
 
     drawer.querySelector('#nc_reset_entries_btn').addEventListener('click', () => {
-        clearExtensionPrompts(ctx, cfg);
-        cfg.promptEntries = clone(DEFAULT_PROMPT_ENTRIES);
+        const ids = new Set(cfg.promptEntries.map(({ id }) => id));
+        const missing = DEFAULT_PROMPT_ENTRIES.filter(({ id }) => !ids.has(id));
+        cfg.promptEntries.push(...clone(missing));
         syncExtensionPrompts(ctx, cfg);
-        saveSettings(ctx);
+        persist();
         renderEntriesList();
-        globalThis.toastr?.success('已恢复默认生图 1~8 条目', 'NAI 漫画台');
+        globalThis.toastr?.info(missing.length ? `已补回 ${missing.length} 个默认条目` : '八个默认条目已齐全', 'NAI 漫画台');
     });
 }

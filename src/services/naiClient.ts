@@ -98,9 +98,9 @@ export function buildNaiPayload(
     parameters.v4_negative_prompt = {
       caption: {
         base_caption: panel.compiledNegative,
-        char_captions: charCaptions.map(() => ({
+        char_captions: charCaptions.map((character) => ({
           char_caption: '',
-          centers: [{ x: 0.5, y: 0.5 }],
+          centers: character.centers,
         })),
       },
       legacy_uc: false,

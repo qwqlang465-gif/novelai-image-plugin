@@ -47,7 +47,7 @@ export function parseMangaImageBlock(rawBlock: string): ParsedMangaPageImage {
     | { type: 'char_pos'; charIdx: number }
     | { type: 'char_neg'; charIdx: number };
 
-  let current: Section = { type: 'none' };
+  let current: Section = { type: 'page' };
   const pageLines: string[] = [];
   const pageNonCharLines: string[] = [];
   const panels: Array<{ id: string; descLines: string[]; nonCharLines: string[] }> = [];
@@ -99,7 +99,7 @@ export function parseMangaImageBlock(rawBlock: string): ParsedMangaPageImage {
       }
       continue;
     }
-    const centerMatch = trimmed.match(/^@center\s*([\d.]+)\s*,\s*([\d.]+)/i);
+    const centerMatch = trimmed.match(/^@center\s*([+-]?(?:\d*\.)?\d+)\s*,\s*([+-]?(?:\d*\.)?\d+)\s*$/i);
     if (centerMatch && (current.type === 'char_pos' || current.type === 'char_neg')) {
       const x = Math.min(1, Math.max(0, Number(centerMatch[1])));
       const y = Math.min(1, Math.max(0, Number(centerMatch[2])));
@@ -239,7 +239,11 @@ export function buildNaiPayloadFromMangaImage(
     .map((s) => s?.trim())
     .filter(Boolean);
 
+  const isV4Plus = model.startsWith('nai-diffusion-4') || model.startsWith('nai-diffusion-5');
+  if (!isV4Plus) baseSections.push(...parsed.characters.map((character) => character.caption));
   const baseCaption = baseSections.join('\n');
+  const negative = isV4Plus ? negativeOverride
+    : [negativeOverride, ...parsed.characters.map((character) => character.negative)].filter(Boolean).join(', ');
   const seed = Math.floor(Math.random() * 2_147_483_647);
   const useCoords =
     parsed.positionManual || parsed.characters.some((c) => c.center !== undefined);
@@ -270,8 +274,8 @@ export function buildNaiPayloadFromMangaImage(
       n_samples: 1,
       ucPreset: 0,
       qualityToggle: true,
-      negative_prompt: negativeOverride,
-      v4_prompt: {
+      negative_prompt: negative,
+      ...(isV4Plus ? { v4_prompt: {
         caption: {
           base_caption: baseCaption,
           char_captions: charCaptions,
@@ -285,7 +289,7 @@ export function buildNaiPayloadFromMangaImage(
           char_captions: charNegCaptions,
         },
         legacy_uc: false,
-      },
+      } } : {}),
     },
   };
 }

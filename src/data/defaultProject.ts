@@ -2,7 +2,7 @@ import { DEFAULT_DIRECTOR_CONFIG } from '../services/mangaPresets';
 import type { ComicProject, NaiApiConfig } from '../types/comic';
 
 export const DEFAULT_NAI_CONFIG: NaiApiConfig = {
-  token: import.meta.env.VITE_NAI_TOKEN ?? '',
+  token: '',
   baseUrl: '/api/nai',
   steps: 28,
   scale: 8,
