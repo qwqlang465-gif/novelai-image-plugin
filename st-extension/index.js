@@ -1,7 +1,7 @@
 /* ============================================================
  * NAI Comic Studio - SillyTavern 私人扩展入口
  * 借鉴 st-chatu8-dna 入口规范：保持零静态 import / export，
- * 避免在部分 SillyTavern 构建中被当普通脚本加载时报错。
+ * 同时向 #extensions_settings2 注入与「小白X / 酒馆助手」同级的折叠设置面板。
  * ============================================================ */
 (function () {
     const MODULE = 'nai-comic-studio';
@@ -33,6 +33,16 @@
             };
         }
         return store[MODULE];
+    }
+
+    function saveSettings(ctx) {
+        try {
+            if (ctx && typeof ctx.saveSettingsDebounced === 'function') {
+                ctx.saveSettingsDebounced();
+            }
+        } catch (_e) {
+            /* ignore */
+        }
     }
 
     function parseImageBlocksFromText(raw) {
@@ -110,6 +120,95 @@
         }
     }
 
+    function renderSettingsDrawer() {
+        const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+        if (!host || document.getElementById('nai-comic-studio-drawer')) return;
+
+        const ctx = getStContext();
+        const cfg = ensureSettings(ctx);
+
+        const drawer = document.createElement('div');
+        drawer.id = 'nai-comic-studio-drawer';
+        drawer.className = 'inline-drawer';
+        drawer.innerHTML = `
+            <div class="inline-drawer-toggle inline-drawer-header">
+                <b>NAI 漫画台私人插件</b>
+                <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+            </div>
+            <div class="inline-drawer-content nai-comic-drawer-body">
+                <label class="checkbox_label">
+                    <input type="checkbox" id="nai_comic_enabled" ${cfg.enabled ? 'checked' : ''} />
+                    <span>启用消息自动生图（拦截 &lt;image&gt; 与 [img:]）</span>
+                </label>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="nai_comic_pure_mode" ${cfg.pureComicMode ? 'checked' : ''} />
+                    <span>纯漫画模式（隐藏正文，仅显示漫画页）</span>
+                </label>
+                <label>
+                    <span>独立后端地址</span>
+                    <input type="text" class="text_pole" id="nai_comic_backend_url" value="${cfg.backendUrl}" />
+                </label>
+                <div class="nai-comic-btn-row">
+                    <button type="button" class="menu_button" id="nai_comic_check_btn">检测后端连接</button>
+                    <button type="button" class="menu_button" id="nai_comic_open_studio_btn">打开完整漫画工作台</button>
+                </div>
+                <div id="nai_comic_status_text" class="nai-comic-status"></div>
+            </div>
+        `;
+
+        host.appendChild(drawer);
+
+        const header = drawer.querySelector('.inline-drawer-toggle');
+        const content = drawer.querySelector('.inline-drawer-content');
+        const icon = drawer.querySelector('.inline-drawer-icon');
+        if (header && content && icon) {
+            content.style.display = 'none';
+            header.addEventListener('click', () => {
+                const isHidden = content.style.display === 'none';
+                content.style.display = isHidden ? 'block' : 'none';
+                icon.classList.toggle('down', !isHidden);
+                icon.classList.toggle('up', isHidden);
+            });
+        }
+
+        const enabledEl = drawer.querySelector('#nai_comic_enabled');
+        const pureEl = drawer.querySelector('#nai_comic_pure_mode');
+        const urlEl = drawer.querySelector('#nai_comic_backend_url');
+        const checkBtn = drawer.querySelector('#nai_comic_check_btn');
+        const openBtn = drawer.querySelector('#nai_comic_open_studio_btn');
+        const statusEl = drawer.querySelector('#nai_comic_status_text');
+
+        enabledEl?.addEventListener('change', () => {
+            cfg.enabled = Boolean(enabledEl.checked);
+            saveSettings(ctx);
+        });
+        pureEl?.addEventListener('change', () => {
+            cfg.pureComicMode = Boolean(pureEl.checked);
+            saveSettings(ctx);
+        });
+        urlEl?.addEventListener('input', () => {
+            cfg.backendUrl = urlEl.value.trim() || BACKEND_URL;
+            saveSettings(ctx);
+        });
+        checkBtn?.addEventListener('click', async () => {
+            if (statusEl) statusEl.textContent = '正在检测本地后端...';
+            try {
+                const res = await fetch(`${cfg.backendUrl}/api/health`);
+                const data = await res.json();
+                if (statusEl) {
+                    statusEl.textContent = data.ok
+                        ? `后端已连接（密钥状态: ${data.hasServerToken ? '已配置' : '未配置'}）`
+                        : '后端返回异常';
+                }
+            } catch (e) {
+                if (statusEl) statusEl.textContent = `连接失败，请先在项目目录运行 npm.cmd run dev (${e.message || e})`;
+            }
+        });
+        openBtn?.addEventListener('click', () => {
+            window.open(cfg.studioUrl || STUDIO_URL, '_blank');
+        });
+    }
+
     function registerMenu() {
         const menu = document.getElementById('extensionsMenu');
         if (!menu || document.getElementById('nai-comic-menu-item')) return;
@@ -119,7 +218,7 @@
         item.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i><span>NAI 漫画台工作台</span>';
         item.addEventListener('click', () => {
             const cfg = ensureSettings(getStContext());
-            window.open(cfg.studioUrl, '_blank');
+            window.open(cfg.studioUrl || STUDIO_URL, '_blank');
         });
         menu.appendChild(item);
     }
@@ -127,6 +226,7 @@
     function init() {
         const ctx = getStContext();
         ensureSettings(ctx);
+        renderSettingsDrawer();
         registerMenu();
 
         if (ctx && ctx.eventSource && ctx.event_types) {
@@ -138,8 +238,8 @@
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', init);
+        document.addEventListener('DOMContentLoaded', () => setTimeout(init, 500));
     } else {
-        setTimeout(init, 600);
+        setTimeout(init, 500);
     }
 })();
