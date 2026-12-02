@@ -77,8 +77,8 @@ async function boot() {
         }
     } catch (err) {
         globalThis[LOAD_FLAG] = false;
-        console.error('[NAI 漫画台] 启动失败:', err);
-        globalThis.toastr?.error(err.message || String(err), 'NAI 漫画台启动失败');
+        console.error('[qwqlang] 启动失败:', err);
+        globalThis.toastr?.error(err.message || String(err), 'qwqlang 启动失败');
     }
 }
 

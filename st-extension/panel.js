@@ -208,7 +208,7 @@ export function renderSettingsDrawer() {
     drawer.className = 'inline-drawer';
     drawer.innerHTML = `
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>NAI 漫画台私人插件</b>
+            <b>qwqlang</b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content nai-comic-drawer-body">
