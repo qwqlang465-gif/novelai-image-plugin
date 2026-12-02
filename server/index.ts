@@ -122,6 +122,54 @@ app.post('/api/nai/generate', async (req, res) => {
   }
 });
 
+app.post('/api/llm/generate', async (req, res) => {
+  try {
+    const { baseUrl, apiKey, model, systemPrompt, userPrompt } = req.body as {
+      baseUrl: string;
+      apiKey: string;
+      model: string;
+      systemPrompt: string;
+      userPrompt: string;
+    };
+
+    if (!baseUrl || !apiKey || !model) {
+      res.status(400).json({ error: '请先填写 LLM Base URL、API Key 与模型名称' });
+      return;
+    }
+
+    const endpoint = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
+    const llmRes = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey.trim()}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature: 0.7,
+      }),
+    });
+
+    if (!llmRes.ok) {
+      const errText = await llmRes.text().catch(() => llmRes.statusText);
+      res.status(llmRes.status).json({ error: `LLM 请求失败 (${llmRes.status}): ${errText}` });
+      return;
+    }
+
+    const data = (await llmRes.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = data.choices?.[0]?.message?.content ?? '';
+    res.json({ ok: true, content });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'LLM 调用异常' });
+  }
+});
+
 app.listen(PORT, '127.0.0.1', () => {
   console.log(`[NAI Comic Backend] listening on http://127.0.0.1:${PORT}`);
 });

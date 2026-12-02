@@ -54,6 +54,13 @@ export function App() {
   const [rawBatchText, setRawBatchText] = useState<string>('');
   const [batchBlocks, setBatchBlocks] = useState<ParsedComicBlock[]>([]);
   const [showPromptPkg, setShowPromptPkg] = useState(false);
+  const [llmConfig, setLlmConfig] = useState({
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: '',
+    model: 'deepseek-chat',
+    storyInput: '',
+  });
+  const [isAiDrafting, setIsAiDrafting] = useState(false);
 
   useEffect(() => {
     fetch('/api/health')
@@ -150,10 +157,41 @@ export function App() {
     [project.director, activeStyle, project.characters, matchedWorldInfo],
   );
 
+  const handleAiDraft = async () => {
+    if (!llmConfig.storyInput.trim()) {
+      setGenError('请先输入一段剧情或上下文，交给 AI 生成分镜');
+      return;
+    }
+    setGenError('');
+    setIsAiDrafting(true);
+    try {
+      const res = await fetch('/api/llm/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: llmConfig.baseUrl,
+          apiKey: llmConfig.apiKey,
+          model: llmConfig.model,
+          systemPrompt: v5PromptPackage,
+          userPrompt: llmConfig.storyInput,
+        }),
+      });
+      const data = (await res.json()) as { content?: string; error?: string };
+      if (!res.ok || !data.content) {
+        throw new Error(data.error || 'AI 生成分镜失败');
+      }
+      setRawBatchText(data.content);
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : 'AI 导演调用失败');
+    } finally {
+      setIsAiDrafting(false);
+    }
+  };
+
   const handleBatchGenerate = async () => {
     const blocks = parseStoryWithImgTags(rawBatchText, project.director.outputMode);
     if (blocks.length === 0) {
-      setGenError('未检测到 [img: ...] 标签内容');
+      setGenError('未检测到 [nai-page: ...] 或 [img: ...] 内容');
       return;
     }
     setBatchBlocks(blocks);
@@ -163,10 +201,13 @@ export function App() {
     try {
       const updated = [...blocks];
       for (let i = 0; i < updated.length; i++) {
-        if (updated[i].kind !== 'img') continue;
-        const fullPrompt = [activeStyle?.artistTags, updated[i].content, activeStyle?.qualityTags]
+        const blk = updated[i];
+        if (blk.kind === 'prose') continue;
+
+        const fullPrompt = [activeStyle?.artistTags, blk.content, activeStyle?.qualityTags]
           .filter(Boolean)
           .join(', ');
+
         const payload = buildNaiPayload(
           {
             ...activePanel,
@@ -180,8 +221,31 @@ export function App() {
           apiConfig,
           { useCharCoords: false },
         );
+
+        // If AI provided native character slots via [nai-page:], wire them into char_captions
+        if (blk.kind === 'nai-page' && blk.slots && blk.slots.length > 0 && payload.parameters.v4_prompt) {
+          const charCaptions = blk.slots.map((slot) => {
+            const matchedChar = project.characters.find(
+              (c) => slot.name && (c.name === slot.name || c.shortVisualAlias === slot.name),
+            );
+            const caption = [matchedChar?.baseTags, slot.caption].filter(Boolean).join(', ');
+            return {
+              char_caption: caption,
+              centers: [{ x: slot.x, y: slot.y }],
+            };
+          });
+          payload.parameters.v4_prompt.caption.char_captions = charCaptions;
+          payload.parameters.v4_prompt.use_coords = true;
+          if (payload.parameters.v4_negative_prompt) {
+            payload.parameters.v4_negative_prompt.caption.char_captions = charCaptions.map((c) => ({
+              char_caption: '',
+              centers: c.centers,
+            }));
+          }
+        }
+
         const url = await generatePanelImage(payload, apiConfig);
-        updated[i] = { ...updated[i], imageUrl: url };
+        updated[i] = { ...blk, imageUrl: url };
         setBatchBlocks([...updated]);
       }
     } catch (err) {
@@ -572,25 +636,55 @@ export function App() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h3>
               {project.director.outputMode === 'story-sync'
-                ? '正文同步漫画解析与批量出图'
-                : '纯漫画模式（自动去正文）批量出图'}
+                ? 'AI 导演 · 正文同步输出 & 批量出图'
+                : 'AI 导演 · 纯漫画模式（去正文）& 批量出图'}
             </h3>
             <button className="secondary" onClick={() => setShowPromptPkg((v) => !v)}>
               {showPromptPkg ? '收起 v5.1 指令包' : '查看当前模式 v5.1 指令包'}
             </button>
           </div>
           {showPromptPkg && <pre className="payload-preview">{v5PromptPackage}</pre>}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+            <input
+              placeholder="LLM Base URL"
+              value={llmConfig.baseUrl}
+              onChange={(e) => setLlmConfig((c) => ({ ...c, baseUrl: e.target.value }))}
+            />
+            <input
+              placeholder="模型 (如 deepseek-chat)"
+              value={llmConfig.model}
+              onChange={(e) => setLlmConfig((c) => ({ ...c, model: e.target.value }))}
+            />
+            <input
+              type="password"
+              placeholder="LLM API Key"
+              value={llmConfig.apiKey}
+              onChange={(e) => setLlmConfig((c) => ({ ...c, apiKey: e.target.value }))}
+            />
+          </div>
           <label>
-            粘贴包含 [img: ...] 的剧情文本或纯提示词序列
+            输入本轮剧情 / 故事内容（由 AI 自动生成 [nai-page:] 人物插槽与分镜）
+            <textarea
+              rows={3}
+              placeholder="输入剧情描述，点击下方按钮让 AI 自动按照当前漫画台设定和输出模式生成 6+ 页漫画..."
+              value={llmConfig.storyInput}
+              onChange={(e) => setLlmConfig((c) => ({ ...c, storyInput: e.target.value }))}
+            />
+          </label>
+          <button className="secondary" onClick={handleAiDraft} disabled={isAiDrafting}>
+            {isAiDrafting ? 'AI 正在导演分镜中...' : '1. 让 AI 自动生成漫画分镜指令'}
+          </button>
+          <label>
+            AI 输出结果（含 [nai-page:] 人物插槽或 [img:]，也可直接粘贴酒馆生成结果）
             <textarea
               rows={4}
-              placeholder="示例：第一段正文...\n[img: manga page, 4 panels, ... Text: 台词1\\n\\n台词2]"
+              placeholder="示例：[nai-page: {&quot;base&quot;: &quot;...&quot;, &quot;slots&quot;: [{&quot;name&quot;: &quot;仙子伊布&quot;, &quot;x&quot;: 0.5, &quot;y&quot;: 0.5, &quot;caption&quot;: &quot;...&quot;}], &quot;text&quot;: &quot;...&quot;}]"
               value={rawBatchText}
               onChange={(e) => setRawBatchText(e.target.value)}
             />
           </label>
           <button onClick={handleBatchGenerate} disabled={isGenerating}>
-            {isGenerating ? '批量生成漫画中...' : '解析 [img:] 并按当前模式批量出图'}
+            {isGenerating ? '批量生成漫画中...' : '2. 解析人物插槽并按当前模式批量出图'}
           </button>
         </div>
       </main>
