@@ -166,20 +166,8 @@ export async function renderMessageComic(messageId, force = false) {
     }
 }
 
-export function attachFloorButton(messageId) {
-    const mes = document.querySelector(`.mes[mesid="${messageId}"]`);
-    if (!mes) return;
-    const buttons = mes.querySelector('.mes_buttons');
-    if (!buttons || buttons.querySelector('.nai-comic-floor-btn')) return;
-
-    const btn = document.createElement('div');
-    btn.className = 'mes_button fa-solid fa-book-open nai-comic-floor-btn interactable';
-    btn.title = '用 NAI 漫画台生成 / 重画本楼漫画';
-    btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        void renderMessageComic(messageId, true);
-    });
-    buttons.prepend(btn);
+export function attachFloorButton() {
+    // Floor button disabled per user preference
 }
 
 function escapeHtml(str) {
@@ -220,7 +208,7 @@ export function renderSettingsDrawer() {
             <div class="nai-tab-pane" data-pane="style">
                 <label class="checkbox_label">
                     <input type="checkbox" id="nc_enabled" ${cfg.enabled ? 'checked' : ''} />
-                    <span>回复完成自动出漫画（关掉可点楼层 📖 手动画）</span>
+                    <span>启用消息自动生图（拦截 &lt;image&gt; 与 [img:]）</span>
                 </label>
                 <label class="checkbox_label">
                     <input type="checkbox" id="nc_pure" ${cfg.pureComicMode ? 'checked' : ''} />

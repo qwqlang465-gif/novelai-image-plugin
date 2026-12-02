@@ -52,28 +52,12 @@ async function boot() {
         panelModule.renderSettingsDrawer();
         panelModule.syncExtensionPrompts(ctx, cfg);
 
-        document.querySelectorAll('.mes[mesid]').forEach((el) => {
-            const id = el.getAttribute('mesid');
-            if (id !== null) panelModule.attachFloorButton(id);
-        });
-
         if (ctx?.eventSource && ctx?.eventTypes) {
             const evt = ctx.eventTypes.CHARACTER_MESSAGE_RENDERED || 'character_message_rendered';
             renderListener = (messageId) => {
-                panelModule.attachFloorButton(messageId);
                 void panelModule.renderMessageComic(messageId, false);
             };
             ctx.eventSource.on(evt, renderListener);
-
-            const chatEvt = ctx.eventTypes.CHAT_CHANGED || 'chat_id_changed';
-            ctx.eventSource.on(chatEvt, () => {
-                setTimeout(() => {
-                    document.querySelectorAll('.mes[mesid]').forEach((el) => {
-                        const id = el.getAttribute('mesid');
-                        if (id !== null) panelModule.attachFloorButton(id);
-                    });
-                }, 300);
-            });
         }
     } catch (err) {
         globalThis[LOAD_FLAG] = false;
